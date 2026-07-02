@@ -188,6 +188,7 @@ export interface WatchRow {
   target_horizon: string;
   note: string;
   added_at: number;
+  target_price?: number | null;
   price?: number;
   changePct?: number;
   stance?: string;
@@ -235,6 +236,12 @@ export const api = {
       body: JSON.stringify({ symbol, target_horizon, note }),
     }),
   removeWatch: (symbol: string) => j<{ ok: boolean }>(`/api/watchlist/${encodeURIComponent(symbol)}`, { method: "DELETE" }),
+  setTarget: (symbol: string, target_price: number | null) =>
+    j<{ ok: boolean; symbol: string; target_price: number | null }>("/api/watchlist/target", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ symbol, target_price }),
+    }),
 };
 
 // Streaming chat. Calls onDelta with each text chunk; resolves with conversationId.

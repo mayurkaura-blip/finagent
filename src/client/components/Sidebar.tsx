@@ -12,6 +12,7 @@ export default function Sidebar({
   watchLoading,
   onSelectSymbol,
   onRemoveWatch,
+  onSetTarget,
 }: {
   conversations: Conversation[];
   activeId: string | null;
@@ -22,6 +23,7 @@ export default function Sidebar({
   watchLoading: boolean;
   onSelectSymbol: (s: string) => void;
   onRemoveWatch: (s: string) => void;
+  onSetTarget: (s: string, target: number | null) => void;
 }) {
   return (
     <aside className="w-64 shrink-0 h-full flex flex-col gap-4 p-3 border-r border-white/8 overflow-y-auto">
@@ -65,7 +67,7 @@ export default function Sidebar({
       </div>
 
       <div className="border-t border-white/8 pt-3">
-        <Watchlist rows={watch} loading={watchLoading} onSelect={onSelectSymbol} onRemove={onRemoveWatch} />
+        <Watchlist rows={watch} loading={watchLoading} onSelect={onSelectSymbol} onRemove={onRemoveWatch} onSetTarget={onSetTarget} />
       </div>
     </aside>
   );

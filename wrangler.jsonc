@@ -19,6 +19,6 @@
     "AI_MODEL": "@cf/moonshotai/kimi-k2.6",
     "AI_FALLBACK_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     "ALERT_EMAIL": "mayurkaura@cloudflare.com",
-    "EMAIL_FROM": "alerts@mail.mayurdemo.xyz"
+    "EMAIL_FROM": "alerts@finagent.mayurdemo.xyz"
   }
 }

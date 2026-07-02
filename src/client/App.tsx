@@ -160,6 +160,12 @@ export default function App() {
     },
     [refreshWatch],
   );
+  const setTarget = useCallback(
+    (sym: string, target: number | null) => {
+      api.setTarget(sym, target).then(refreshWatch).catch(() => {});
+    },
+    [refreshWatch],
+  );
 
   if (!gated) {
     return (
@@ -220,6 +226,7 @@ export default function App() {
             watchLoading={watchLoading}
             onSelectSymbol={selectSymbol}
             onRemoveWatch={removeWatch}
+            onSetTarget={setTarget}
           />
         </div>
 

@@ -23,6 +23,8 @@ export class StockChatAgent extends Agent<Env> {
     this.sql`CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, title TEXT, created_at INTEGER, updated_at INTEGER)`;
     this.sql`CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, conversation_id TEXT, role TEXT, content TEXT, created_at INTEGER)`;
     this.sql`CREATE TABLE IF NOT EXISTS watchlist (symbol TEXT PRIMARY KEY, asset_type TEXT, target_horizon TEXT, note TEXT, added_at INTEGER)`;
+    // Migration: user-settable target price per holding (added after initial release).
+    try { this.sql`ALTER TABLE watchlist ADD COLUMN target_price REAL`; } catch { /* column exists */ }
     // Watchlist monitoring: snapshots to diff against, and the alerts we raise.
     this.sql`CREATE TABLE IF NOT EXISTS watch_snapshots (symbol TEXT PRIMARY KEY, rating TEXT, score REAL, valuation TEXT, price REAL, buy_below REAL, target REAL, stop REAL, filing_date TEXT, updated_at INTEGER)`;
     this.sql`CREATE TABLE IF NOT EXISTS alerts (id TEXT PRIMARY KEY, symbol TEXT, kind TEXT, severity TEXT, title TEXT, detail TEXT, created_at INTEGER, read INTEGER DEFAULT 0)`;
@@ -49,6 +51,7 @@ export class StockChatAgent extends Agent<Env> {
         return this.deleteConversation(decodeURIComponent(path.split("/").pop()!));
       if (path === "/api/watchlist" && method === "GET") return await this.getWatchlist(url);
       if (path === "/api/watchlist" && method === "POST") return await this.addWatch(request);
+      if (path === "/api/watchlist/target" && method === "POST") return await this.setTarget(request);
       if (path.startsWith("/api/watchlist/") && method === "DELETE")
         return this.removeWatch(decodeURIComponent(path.split("/").pop()!));
       if (path === "/api/alerts" && method === "GET") return this.listAlerts();
@@ -92,15 +95,35 @@ export class StockChatAgent extends Agent<Env> {
 
   // ----------------------------------------------------------- watchlist
   async addWatch(request: Request) {
-    const { symbol, target_horizon, note } = (await request.json()) as {
+    const { symbol, target_horizon, note, target_price } = (await request.json()) as {
       symbol: string;
       target_horizon?: string;
       note?: string;
+      target_price?: number | null;
     };
     const r = resolveSymbol(symbol);
     const now = Date.now();
-    this.sql`INSERT OR REPLACE INTO watchlist (symbol, asset_type, target_horizon, note, added_at) VALUES (${r.display}, ${r.assetType}, ${target_horizon ?? "both"}, ${note ?? ""}, ${now})`;
+    // UPSERT so re-adding a symbol preserves an existing target_price (unless one
+    // is explicitly supplied). INSERT OR REPLACE would wipe it.
+    this.sql`INSERT INTO watchlist (symbol, asset_type, target_horizon, note, added_at, target_price)
+      VALUES (${r.display}, ${r.assetType}, ${target_horizon ?? "both"}, ${note ?? ""}, ${now}, ${target_price ?? null})
+      ON CONFLICT(symbol) DO UPDATE SET
+        asset_type = excluded.asset_type,
+        target_horizon = excluded.target_horizon,
+        note = excluded.note`;
+    if (target_price !== undefined) {
+      this.sql`UPDATE watchlist SET target_price = ${target_price ?? null} WHERE symbol = ${r.display}`;
+    }
     return json({ ok: true, symbol: r.display, asset_type: r.assetType });
+  }
+
+  // Set (or clear, with null) a user's target price for a holding.
+  async setTarget(request: Request) {
+    const { symbol, target_price } = (await request.json()) as { symbol: string; target_price: number | null };
+    const sym = symbol.trim().toUpperCase();
+    const tp = target_price == null || isNaN(Number(target_price)) ? null : Number(target_price);
+    this.sql`UPDATE watchlist SET target_price = ${tp} WHERE symbol = ${sym}`;
+    return json({ ok: true, symbol: sym, target_price: tp });
   }
 
   removeWatch(symbol: string) {
@@ -109,7 +132,7 @@ export class StockChatAgent extends Agent<Env> {
   }
 
   async getWatchlist(url: URL) {
-    const rows = this.sql<WatchItem>`SELECT symbol, asset_type, target_horizon, note, added_at FROM watchlist ORDER BY added_at DESC`;
+    const rows = this.sql<WatchItem>`SELECT symbol, asset_type, target_horizon, note, added_at, target_price FROM watchlist ORDER BY added_at DESC`;
     if (url.searchParams.get("analyze") !== "1") return json({ watchlist: rows });
     const items = await Promise.all(
       rows.map(async (w) => {
@@ -267,7 +290,7 @@ export class StockChatAgent extends Agent<Env> {
   // "agent keeps an eye on your holdings" loop.
   async monitorWatchlist(): Promise<number> {
     const runStart = Date.now();
-    const holdings = this.sql<{ symbol: string }>`SELECT symbol FROM watchlist ORDER BY added_at DESC LIMIT 40`;
+    const holdings = this.sql<{ symbol: string; target_price: number | null }>`SELECT symbol, target_price FROM watchlist ORDER BY added_at DESC LIMIT 40`;
     let raised = 0;
     for (const h of holdings) {
       try {
@@ -325,6 +348,18 @@ export class StockChatAgent extends Agent<Env> {
                 `${h.symbol}: ${movePct > 0 ? "up" : "down"} ${Math.abs(Math.round(movePct))}% since last check`,
                 `Moved from ${fmtNum(prev.price)} to ${fmtNum(price)}.`);
               raised++;
+            }
+            // User-set target price crossed (either direction).
+            const tp = h.target_price;
+            if (tp != null) {
+              const crossedUp = prev.price < tp && price >= tp;
+              const crossedDown = prev.price > tp && price <= tp;
+              if (crossedUp || crossedDown) {
+                this.raiseAlert(h.symbol, "target", crossedUp ? "positive" : "warning",
+                  `${h.symbol}: hit your target price of ${fmtNum(tp)}`,
+                  `Price ${crossedUp ? "rose to" : "fell to"} ${fmtNum(price)}, crossing your target of ${fmtNum(tp)}.`);
+                raised++;
+              }
             }
           }
         }

@@ -109,6 +109,7 @@ export interface WatchItem {
   target_horizon: "long" | "short" | "both";
   note: string;
   added_at: number;
+  target_price?: number | null;
 }
 
 export type Sentiment = "positive" | "negative" | "neutral";
