@@ -1,0 +1,262 @@
+// Client API helpers + shared types.
+
+export interface Quote {
+  symbol: string;
+  name: string;
+  assetType: string;
+  price: number;
+  changePct: number;
+  currency: string;
+  asOf: string;
+  source: string;
+}
+export interface Technicals {
+  sma50: number | null;
+  sma200: number | null;
+  rsi14: number | null;
+  macd: number | null;
+  macdSignal: number | null;
+  atr14: number | null;
+  support: number | null;
+  resistance: number | null;
+  trend: "up" | "down" | "sideways";
+  high52w: number | null;
+  low52w: number | null;
+}
+export interface Targets {
+  longTerm: { fairValueLow: number | null; fairValueHigh: number | null; buyBelow: number | null; rationale: string };
+  shortTerm: { entry: number | null; stop: number | null; target: number | null; rationale: string };
+  conviction: "low" | "medium" | "high";
+  stance: "accumulate" | "hold" | "reduce" | "avoid" | "watch";
+  asOf: string;
+}
+export interface Analysis {
+  quote: Quote;
+  technicals: Technicals;
+  targets: Targets;
+  signals: string[];
+  disclaimer: string;
+}
+export type Sentiment = "positive" | "negative" | "neutral";
+export interface NewsArticle {
+  title: string;
+  publisher: string;
+  link: string;
+  time: number;
+  sentiment: Sentiment;
+  score: number;
+  risk: boolean;
+  relatedTickers: string[];
+}
+export interface NewsResult {
+  subject: string;
+  articles: NewsArticle[];
+  netSentiment: Sentiment;
+  netScore: number;
+  positive: number;
+  negative: number;
+  riskFlags: number;
+  asOf: string;
+  source: string;
+}
+export interface ScorecardCheck {
+  label: string;
+  status: "pass" | "partial" | "fail";
+  detail: string;
+}
+export interface FinancialRow {
+  year: number;
+  revenue: number | null;
+  netIncome: number | null;
+  fcf: number | null;
+  eps: number | null;
+}
+export interface ScorecardMetrics {
+  roe?: number | null;
+  roa?: number | null;
+  grossMargin?: number | null;
+  opMargin?: number | null;
+  netMargin?: number | null;
+  debtToEquity?: number | null;
+  currentRatio?: number | null;
+  fcf?: number | null;
+  fcfToNI?: number | null;
+  epsCagr?: number | null;
+  revCagr?: number | null;
+  pe?: number | null;
+  pb?: number | null;
+  pfcf?: number | null;
+  eps?: number | null;
+  bvps?: number | null;
+  sharesOut?: number | null;
+}
+export interface Scorecard {
+  symbol: string;
+  name: string;
+  covered: boolean;
+  reason?: string;
+  fiscalYear?: number;
+  price?: number | null;
+  grade: string;
+  valuation: "undervalued" | "fairly valued" | "overvalued" | "unknown";
+  stance: "buy-candidate" | "watch" | "wait-for-price" | "value-trap-risk" | "pass";
+  verdict: string;
+  marginOfSafety?: number | null;
+  intrinsicLow?: number | null;
+  intrinsicMid?: number | null;
+  intrinsicHigh?: number | null;
+  valuationNote?: string;
+  intrinsicMethods: { label: string; value: number }[];
+  metrics: ScorecardMetrics;
+  checks: ScorecardCheck[];
+  table: FinancialRow[];
+  qualityScore?: number | null;
+  asOf: string;
+  source: string;
+  disclaimer: string;
+}
+export interface ScreenerRow {
+  symbol: string;
+  name: string;
+  grade: string;
+  valuation: string;
+  stance: string;
+  price: number | null;
+  roe: number | null;
+  debtToEquity: number | null;
+  fcf: number | null;
+  pe: number | null;
+  marginOfSafety: number | null;
+  qualityScore: number | null;
+}
+export interface FilingRef {
+  form: string;
+  filingDate: string;
+  reportDate: string;
+  description: string;
+  url: string;
+}
+export interface FilingsResult {
+  symbol: string;
+  name: string;
+  filings: FilingRef[];
+  summary: string;
+  tone: string;
+  covered: boolean;
+  analyzedForm?: string;
+  analyzedDate?: string;
+  asOf: string;
+  source: string;
+}
+export interface ConvictionPillar { name: string; score: number; max: number; detail: string }
+export interface Conviction {
+  symbol: string;
+  name: string;
+  assetType?: string;
+  price?: number;
+  score: number;
+  rating: "strong-buy" | "buy" | "hold" | "reduce" | "avoid" | "no data";
+  ratingLabel: string;
+  pillars: ConvictionPillar[];
+  bull: string[];
+  bear: string[];
+  summary: string;
+  longTerm?: { fairValueLow: number | null; fairValueHigh: number | null; buyBelow: number | null };
+  shortTerm?: { entry: number | null; stop: number | null; target: number | null };
+  fundamentalsCovered?: boolean;
+  grade?: string;
+  valuation?: string;
+  asOf: string;
+  disclaimer: string;
+}
+export interface Alert {
+  id: string;
+  symbol: string;
+  kind: string;
+  severity: "info" | "positive" | "warning";
+  title: string;
+  detail: string;
+  created_at: number;
+  read: number;
+}
+export interface SearchHit { symbol: string; name: string; assetType: string }
+export interface FearGreed { value: number; classification: string; asOf: string; market: string; source: string }
+export interface Conversation { id: string; title: string; created_at: number; updated_at: number }
+export interface WatchRow {
+  symbol: string;
+  asset_type: string;
+  target_horizon: string;
+  note: string;
+  added_at: number;
+  price?: number;
+  changePct?: number;
+  stance?: string;
+  conviction?: string;
+  error?: boolean;
+}
+
+async function j<T>(url: string, opts?: RequestInit): Promise<T> {
+  const r = await fetch(url, opts);
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({}));
+    throw new Error((e as any).error || r.statusText);
+  }
+  return r.json() as Promise<T>;
+}
+
+export const api = {
+  config: () => j<{ sitekey: string }>("/api/config"),
+  verify: (token: string) =>
+    j<{ ok: boolean }>("/api/verify", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token }),
+    }),
+  search: (q: string) => j<{ results: SearchHit[] }>(`/api/search?q=${encodeURIComponent(q)}`),
+  analyze: (symbol: string) => j<Analysis>(`/api/analyze?symbol=${encodeURIComponent(symbol)}`),
+  fearGreed: () => j<FearGreed>("/api/fear-greed"),
+  news: (symbol: string) => j<NewsResult>(`/api/news?symbol=${encodeURIComponent(symbol)}`),
+  fundamentals: (symbol: string) => j<Scorecard>(`/api/fundamentals?symbol=${encodeURIComponent(symbol)}`),
+  screener: () => j<{ rows: ScreenerRow[]; asOf: string; source: string }>("/api/screener"),
+  filings: (symbol: string) => j<FilingsResult>(`/api/filings?symbol=${encodeURIComponent(symbol)}`),
+  conviction: (symbol: string) => j<Conviction>(`/api/conviction?symbol=${encodeURIComponent(symbol)}`),
+  alerts: () => j<{ alerts: Alert[]; unread: number }>("/api/alerts"),
+  markAlertsRead: () => fetch("/api/alerts/read", { method: "POST" }).then((r) => r.json()),
+  runMonitor: () => fetch("/api/alerts/run", { method: "POST" }).then((r) => r.json() as Promise<{ ok: boolean; newAlerts: number }>),
+  testEmail: () => fetch("/api/alerts/test", { method: "POST" }).then((r) => r.json() as Promise<{ sent: boolean; reason?: string }>),
+  conversations: () => j<{ conversations: Conversation[] }>("/api/conversations"),
+  conversation: (id: string) => j<{ messages: { role: string; content: string; created_at: number }[] }>(`/api/conversations/${id}`),
+  deleteConversation: (id: string) => j<{ ok: boolean }>(`/api/conversations/${id}`, { method: "DELETE" }),
+  watchlist: (analyze = false) => j<{ watchlist: WatchRow[] }>(`/api/watchlist${analyze ? "?analyze=1" : ""}`),
+  addWatch: (symbol: string, target_horizon = "both", note = "") =>
+    j<{ ok: boolean; symbol: string; asset_type: string }>("/api/watchlist", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ symbol, target_horizon, note }),
+    }),
+  removeWatch: (symbol: string) => j<{ ok: boolean }>(`/api/watchlist/${encodeURIComponent(symbol)}`, { method: "DELETE" }),
+};
+
+// Streaming chat. Calls onDelta with each text chunk; resolves with conversationId.
+export async function streamChat(
+  body: { conversationId?: string; symbol?: string; message: string },
+  onDelta: (full: string) => void,
+): Promise<string | null> {
+  const res = await fetch("/api/chat", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const convId = res.headers.get("x-conversation-id");
+  if (!res.body) return convId;
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    text += dec.decode(value, { stream: true });
+    onDelta(text);
+  }
+  return convId;
+}

@@ -1,0 +1,121 @@
+import { getAgentByName } from "agents";
+import { StockChatAgent } from "./agent";
+import type { Env } from "./types";
+import { searchSymbols, getCryptoFearGreed } from "./market";
+import { analyzeSymbol } from "./analyze";
+import { getSymbolNews } from "./news";
+import { getScorecard, getScreener } from "./fundamentals";
+import { getFilingSummary } from "./filings";
+import { getConviction } from "./thesis";
+import { verifyTurnstile } from "./turnstile";
+
+export { StockChatAgent };
+
+const json = (data: unknown, status = 200, extra?: HeadersInit) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json", ...(extra ?? {}) },
+  });
+
+function getUid(request: Request): string | null {
+  const cookie = request.headers.get("cookie") || "";
+  const m = cookie.match(/(?:^|;\s*)uid=([^;]+)/);
+  return m ? m[1] : null;
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+
+    if (path.startsWith("/api/")) {
+      // ---- stateless data endpoints (no per-user state) ----
+      if (path === "/api/config") {
+        return json({ sitekey: env.TURNSTILE_SITEKEY });
+      }
+      if (path === "/api/verify" && request.method === "POST") {
+        const { token } = (await request.json().catch(() => ({}))) as { token?: string };
+        const ok = await verifyTurnstile(env, token ?? null, request.headers.get("CF-Connecting-IP"));
+        if (!ok) return json({ ok: false }, 403);
+        let uid = getUid(request);
+        if (!uid) {
+          uid = crypto.randomUUID();
+          return json({ ok: true }, 200, {
+            "set-cookie": `uid=${uid}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=31536000`,
+          });
+        }
+        return json({ ok: true });
+      }
+      if (path === "/api/search") {
+        return json({ results: await searchSymbols(url.searchParams.get("q") || "") });
+      }
+      if (path === "/api/analyze") {
+        const sym = url.searchParams.get("symbol");
+        if (!sym) return json({ error: "symbol required" }, 400);
+        try {
+          return json(await analyzeSymbol(sym));
+        } catch (e: any) {
+          return json({ error: String(e?.message ?? e) }, 502);
+        }
+      }
+      if (path === "/api/fear-greed") {
+        try {
+          return json(await getCryptoFearGreed());
+        } catch (e: any) {
+          return json({ error: String(e?.message ?? e) }, 502);
+        }
+      }
+      if (path === "/api/news") {
+        const sym = url.searchParams.get("symbol");
+        if (!sym) return json({ error: "symbol required" }, 400);
+        try {
+          return json(await getSymbolNews(sym));
+        } catch (e: any) {
+          return json({ error: String(e?.message ?? e) }, 502);
+        }
+      }
+      if (path === "/api/fundamentals") {
+        const sym = url.searchParams.get("symbol");
+        if (!sym) return json({ error: "symbol required" }, 400);
+        try {
+          return json(await getScorecard(sym));
+        } catch (e: any) {
+          return json({ error: String(e?.message ?? e) }, 502);
+        }
+      }
+      if (path === "/api/screener") {
+        try {
+          return json(await getScreener());
+        } catch (e: any) {
+          return json({ error: String(e?.message ?? e) }, 502);
+        }
+      }
+      if (path === "/api/filings") {
+        const sym = url.searchParams.get("symbol");
+        if (!sym) return json({ error: "symbol required" }, 400);
+        try {
+          return json(await getFilingSummary(sym, env));
+        } catch (e: any) {
+          return json({ error: String(e?.message ?? e) }, 502);
+        }
+      }
+      if (path === "/api/conviction") {
+        const sym = url.searchParams.get("symbol");
+        if (!sym) return json({ error: "symbol required" }, 400);
+        try {
+          return json(await getConviction(sym));
+        } catch (e: any) {
+          return json({ error: String(e?.message ?? e) }, 502);
+        }
+      }
+
+      // ---- stateful endpoints routed to the per-user agent DO ----
+      const uid = getUid(request) || "demo";
+      const agent = await getAgentByName(env.STOCK_AGENT, uid);
+      return agent.fetch(request);
+    }
+
+    // ---- static assets / SPA fallback ----
+    return env.ASSETS.fetch(request);
+  },
+};

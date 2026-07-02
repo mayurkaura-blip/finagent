@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "finagent",
+  "main": "src/server/index.ts",
+  "compatibility_date": "2025-06-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "routes": [{ "pattern": "finagent.mayurdemo.xyz", "custom_domain": true }],
+  "workers_dev": true,
+  "assets": { "binding": "ASSETS", "not_found_handling": "single-page-application" },
+  "ai": { "binding": "AI" },
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [{ "name": "STOCK_AGENT", "class_name": "StockChatAgent" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["StockChatAgent"] }],
+  "send_email": [{ "name": "SEND_EMAIL" }],
+  "vars": {
+    "TURNSTILE_SITEKEY": "0x4AAAAAADnV2GNSvX3VmNwZ",
+    "AI_MODEL": "@cf/moonshotai/kimi-k2.6",
+    "AI_FALLBACK_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "ALERT_EMAIL": "mayurkaura@cloudflare.com",
+    "EMAIL_FROM": "alerts@mail.mayurdemo.xyz"
+  }
+}

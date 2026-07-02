@@ -1,0 +1,395 @@
+import { Agent } from "agents";
+import type { Env, ChatMessage, WatchItem, Alert } from "./types";
+import { DISCLAIMER } from "./types";
+import { aiSseToText, textToChunkedStream } from "./stream";
+import { analyzeSymbol, analysisToContext } from "./analyze";
+import { resolveSymbol } from "./market";
+import { getSymbolNews, newsToContext } from "./news";
+import { getScorecard, scorecardToContext } from "./fundamentals";
+import { getConviction, convictionToContext } from "./thesis";
+import { sendAlertDigest } from "./email";
+import { withLiveData } from "./personas";
+
+const json = (data: unknown, status = 200) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+
+// Per-user stateful agent. One Durable Object instance per user id, so chat
+// history and watchlists are physically isolated between users.
+export class StockChatAgent extends Agent<Env> {
+  async onStart() {
+    this.sql`CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, title TEXT, created_at INTEGER, updated_at INTEGER)`;
+    this.sql`CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, conversation_id TEXT, role TEXT, content TEXT, created_at INTEGER)`;
+    this.sql`CREATE TABLE IF NOT EXISTS watchlist (symbol TEXT PRIMARY KEY, asset_type TEXT, target_horizon TEXT, note TEXT, added_at INTEGER)`;
+    // Watchlist monitoring: snapshots to diff against, and the alerts we raise.
+    this.sql`CREATE TABLE IF NOT EXISTS watch_snapshots (symbol TEXT PRIMARY KEY, rating TEXT, score REAL, valuation TEXT, price REAL, buy_below REAL, target REAL, stop REAL, filing_date TEXT, updated_at INTEGER)`;
+    this.sql`CREATE TABLE IF NOT EXISTS alerts (id TEXT PRIMARY KEY, symbol TEXT, kind TEXT, severity TEXT, title TEXT, detail TEXT, created_at INTEGER, read INTEGER DEFAULT 0)`;
+    // Re-analyze the watchlist daily (idempotent cron — safe to call on every wake).
+    // 13:30 UTC ≈ US market open. The monitor diffs each holding and raises alerts.
+    try {
+      await this.schedule("30 13 * * 1-5", "monitorWatchlist");
+    } catch {
+      /* scheduling best-effort */
+    }
+  }
+
+  async onRequest(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method;
+    try {
+      if (path === "/api/chat" && method === "POST") return await this.handleChat(request);
+      if (path === "/api/conversations" && method === "GET") return this.listConversations();
+      if (path === "/api/conversations" && method === "POST") return await this.createConversation(request);
+      if (path.startsWith("/api/conversations/") && method === "GET")
+        return this.getConversation(decodeURIComponent(path.split("/").pop()!));
+      if (path.startsWith("/api/conversations/") && method === "DELETE")
+        return this.deleteConversation(decodeURIComponent(path.split("/").pop()!));
+      if (path === "/api/watchlist" && method === "GET") return await this.getWatchlist(url);
+      if (path === "/api/watchlist" && method === "POST") return await this.addWatch(request);
+      if (path.startsWith("/api/watchlist/") && method === "DELETE")
+        return this.removeWatch(decodeURIComponent(path.split("/").pop()!));
+      if (path === "/api/alerts" && method === "GET") return this.listAlerts();
+      if (path === "/api/alerts/read" && method === "POST") return this.markAlertsRead();
+      if (path === "/api/alerts/run" && method === "POST") return await this.runMonitorNow();
+      if (path === "/api/alerts/test" && method === "POST") {
+        const sample = [{ id: crypto.randomUUID(), symbol: "TEST", kind: "rating", severity: "positive", title: "FinAgent email test", detail: "If you received this, email alerts are working end-to-end.", created_at: Date.now(), read: 0 }];
+        const r = await sendAlertDigest(this.env, sample as any);
+        return json(r);
+      }
+      return new Response("not found", { status: 404 });
+    } catch (e: any) {
+      return json({ error: String(e?.message ?? e) }, 500);
+    }
+  }
+
+  // ----------------------------------------------------------- conversations
+  listConversations() {
+    const rows = this.sql`SELECT id, title, created_at, updated_at FROM conversations ORDER BY updated_at DESC`;
+    return json({ conversations: rows });
+  }
+
+  async createConversation(request: Request) {
+    const { title } = (await request.json().catch(() => ({}))) as { title?: string };
+    const id = crypto.randomUUID();
+    const now = Date.now();
+    this.sql`INSERT INTO conversations (id, title, created_at, updated_at) VALUES (${id}, ${title ?? "New chat"}, ${now}, ${now})`;
+    return json({ id, title: title ?? "New chat" });
+  }
+
+  getConversation(id: string) {
+    const rows = this.sql`SELECT role, content, created_at FROM messages WHERE conversation_id = ${id} ORDER BY created_at ASC`;
+    return json({ messages: rows });
+  }
+
+  deleteConversation(id: string) {
+    this.sql`DELETE FROM messages WHERE conversation_id = ${id}`;
+    this.sql`DELETE FROM conversations WHERE id = ${id}`;
+    return json({ ok: true });
+  }
+
+  // ----------------------------------------------------------- watchlist
+  async addWatch(request: Request) {
+    const { symbol, target_horizon, note } = (await request.json()) as {
+      symbol: string;
+      target_horizon?: string;
+      note?: string;
+    };
+    const r = resolveSymbol(symbol);
+    const now = Date.now();
+    this.sql`INSERT OR REPLACE INTO watchlist (symbol, asset_type, target_horizon, note, added_at) VALUES (${r.display}, ${r.assetType}, ${target_horizon ?? "both"}, ${note ?? ""}, ${now})`;
+    return json({ ok: true, symbol: r.display, asset_type: r.assetType });
+  }
+
+  removeWatch(symbol: string) {
+    this.sql`DELETE FROM watchlist WHERE symbol = ${symbol.toUpperCase()}`;
+    return json({ ok: true });
+  }
+
+  async getWatchlist(url: URL) {
+    const rows = this.sql<WatchItem>`SELECT symbol, asset_type, target_horizon, note, added_at FROM watchlist ORDER BY added_at DESC`;
+    if (url.searchParams.get("analyze") !== "1") return json({ watchlist: rows });
+    const items = await Promise.all(
+      rows.map(async (w) => {
+        try {
+          const a = await analyzeSymbol(w.symbol);
+          return {
+            ...w,
+            price: a.quote.price,
+            changePct: a.quote.changePct,
+            stance: a.targets.stance,
+            conviction: a.targets.conviction,
+          };
+        } catch {
+          return { ...w, error: true };
+        }
+      }),
+    );
+    return json({ watchlist: items });
+  }
+
+  // ----------------------------------------------------------- chat
+  async handleChat(request: Request): Promise<Response> {
+    const body = (await request.json()) as {
+      conversationId?: string;
+      symbol?: string;
+      message: string;
+    };
+    const now = Date.now();
+    let conversationId = body.conversationId;
+    if (!conversationId) {
+      conversationId = crypto.randomUUID();
+      this.sql`INSERT INTO conversations (id, title, created_at, updated_at) VALUES (${conversationId}, ${body.message.slice(0, 48)}, ${now}, ${now})`;
+    }
+    this.sql`INSERT INTO messages (id, conversation_id, role, content, created_at) VALUES (${crypto.randomUUID()}, ${conversationId}, 'user', ${body.message}, ${now})`;
+    this.sql`UPDATE conversations SET updated_at = ${now} WHERE id = ${conversationId}`;
+
+    // Ground the model with live, deterministic data for any detected symbol.
+    const sym = body.symbol || detectSymbol(body.message);
+    let dataBlock = "(no specific asset selected — answer generally and invite the user to pick a symbol for live analysis)";
+    if (sym) {
+      // Fetch price analysis, fundamentals, news, and the blended fund-manager
+      // conviction in parallel. Underlying fetches are cached, so conviction
+      // (which reuses them) is cheap. This gives the model the full PM picture.
+      const [analysisRes, newsRes, scoreRes, convRes] = await Promise.allSettled([
+        analyzeSymbol(sym),
+        getSymbolNews(sym),
+        getScorecard(sym),
+        getConviction(sym),
+      ]);
+      if (analysisRes.status === "fulfilled") {
+        dataBlock = analysisToContext(analysisRes.value);
+      } else {
+        dataBlock = `(could not fetch live data for ${sym} right now)`;
+      }
+      if (convRes.status === "fulfilled") {
+        dataBlock += `\n\n${convictionToContext(convRes.value)}`;
+      }
+      if (scoreRes.status === "fulfilled" && scoreRes.value.covered) {
+        dataBlock += `\n\n${scorecardToContext(scoreRes.value)}`;
+      }
+      if (newsRes.status === "fulfilled" && newsRes.value.articles.length) {
+        dataBlock += `\n\n${newsToContext(newsRes.value)}`;
+      }
+    }
+
+    const hist = this.sql<{ role: string; content: string }>`SELECT role, content FROM messages WHERE conversation_id = ${conversationId} ORDER BY created_at DESC LIMIT 12`;
+    const history = hist.reverse().map((m) => ({ role: m.role as ChatMessage["role"], content: m.content }));
+    const llmMessages: ChatMessage[] = [{ role: "system", content: withLiveData(dataBlock) }, ...history];
+
+    const headers = {
+      "content-type": "text/plain; charset=utf-8",
+      "cache-control": "no-store",
+      "x-conversation-id": conversationId,
+    };
+    const persist = (text: string) => {
+      if (!text.trim()) return;
+      this.sql`INSERT INTO messages (id, conversation_id, role, content, created_at) VALUES (${crypto.randomUUID()}, ${conversationId}, 'assistant', ${text}, ${Date.now()})`;
+      this.sql`UPDATE conversations SET updated_at = ${Date.now()} WHERE id = ${conversationId}`;
+    };
+
+    const aiStream = await this.runModelStream(llmMessages);
+    if (aiStream) {
+      return new Response(captureStream(aiSseToText(aiStream), persist), { headers });
+    }
+    // Both models unavailable → deterministic, data-grounded fallback.
+    const fallback = buildFallback(sym, dataBlock);
+    return new Response(captureStream(textToChunkedStream(fallback), persist), {
+      headers: { ...headers, "x-ai-error": "models unavailable" },
+    });
+  }
+
+  // Run the chat model: Kimi K2.6 primary, Llama 3.3 fallback. Kimi's "thinking"
+  // mode is disabled (chat_template_kwargs.thinking=false) so the whole token
+  // budget produces the answer instead of hidden reasoning; transient capacity
+  // errors (code 3040) are retried with backoff before falling back to Llama.
+  private async runModelStream(
+    messages: ChatMessage[],
+  ): Promise<ReadableStream<Uint8Array> | null> {
+    const opts = this.env.AI_GATEWAY_ID ? { gateway: { id: this.env.AI_GATEWAY_ID } } : {};
+    const primary = this.env.AI_MODEL || "@cf/moonshotai/kimi-k2.6";
+    const fallback = this.env.AI_FALLBACK_MODEL || "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+    const isKimi = /kimi|moonshot/i.test(primary);
+    const input: Record<string, unknown> = { messages, stream: true, max_tokens: 1500 };
+    if (isKimi) input.chat_template_kwargs = { thinking: false };
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return (await this.env.AI.run(primary, input as any, opts as any)) as unknown as ReadableStream<Uint8Array>;
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        console.error(`AI.run ${primary} attempt ${attempt + 1}:`, msg);
+        if (!/capacity|3040|temporarily|429|rate|overload/i.test(msg)) break;
+        await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+      }
+    }
+
+    if (fallback && fallback !== primary) {
+      try {
+        return (await this.env.AI.run(
+          fallback,
+          { messages, stream: true, max_tokens: 1200 } as any,
+          opts as any,
+        )) as unknown as ReadableStream<Uint8Array>;
+      } catch (e) {
+        console.error(`AI.run fallback ${fallback}:`, e instanceof Error ? e.message : String(e));
+      }
+    }
+    return null;
+  }
+
+  // ----------------------------------------------------------- alerts
+  private listAlerts(): Response {
+    const rows = this.sql`SELECT id, symbol, kind, severity, title, detail, created_at, read FROM alerts ORDER BY created_at DESC LIMIT 100`;
+    const unread = this.sql<{ n: number }>`SELECT COUNT(*) as n FROM alerts WHERE read = 0`[0]?.n ?? 0;
+    return json({ alerts: rows, unread });
+  }
+
+  private markAlertsRead(): Response {
+    this.sql`UPDATE alerts SET read = 1 WHERE read = 0`;
+    return json({ ok: true });
+  }
+
+  // Manual trigger (UI "refresh") — same logic as the scheduled monitor.
+  private async runMonitorNow(): Promise<Response> {
+    const n = await this.monitorWatchlist();
+    return json({ ok: true, newAlerts: n });
+  }
+
+  private raiseAlert(symbol: string, kind: string, severity: string, title: string, detail: string) {
+    this.sql`INSERT INTO alerts (id, symbol, kind, severity, title, detail, created_at, read) VALUES (${crypto.randomUUID()}, ${symbol}, ${kind}, ${severity}, ${title}, ${detail}, ${Date.now()}, 0)`;
+  }
+
+  // Scheduled daily (and on-demand): re-analyze every watchlist holding, diff it
+  // against the last snapshot, and raise alerts on material changes. This is the
+  // "agent keeps an eye on your holdings" loop.
+  async monitorWatchlist(): Promise<number> {
+    const runStart = Date.now();
+    const holdings = this.sql<{ symbol: string }>`SELECT symbol FROM watchlist ORDER BY added_at DESC LIMIT 40`;
+    let raised = 0;
+    for (const h of holdings) {
+      try {
+        const c = await getConviction(h.symbol);
+        const prevRows = this.sql<{
+          rating: string; score: number; valuation: string; price: number; buy_below: number; target: number; stop: number;
+        }>`SELECT rating, score, valuation, price, buy_below, target, stop FROM watch_snapshots WHERE symbol = ${h.symbol}`;
+        const prev = prevRows[0];
+        const price = c.price ?? null;
+        const buyBelow = c.longTerm?.buyBelow ?? null;
+        const target = c.shortTerm?.target ?? null;
+        const stop = c.shortTerm?.stop ?? null;
+
+        if (prev) {
+          // Rating change (conviction upgrade/downgrade).
+          if (prev.rating !== c.rating && c.rating !== "no data") {
+            const up = c.score > (prev.score ?? 0);
+            this.raiseAlert(h.symbol, "rating", up ? "positive" : "warning",
+              `${h.symbol}: ${up ? "upgraded" : "downgraded"} to ${c.ratingLabel}`,
+              `Conviction moved from ${prev.rating} to ${c.ratingLabel} (score ${prev.score}→${c.score}/100).`);
+            raised++;
+          }
+          // Valuation flip.
+          if (prev.valuation && c.valuation && prev.valuation !== c.valuation) {
+            const good = c.valuation === "undervalued";
+            this.raiseAlert(h.symbol, "valuation", good ? "positive" : "warning",
+              `${h.symbol}: now ${c.valuation}`,
+              `Valuation shifted from ${prev.valuation} to ${c.valuation}.`);
+            raised++;
+          }
+          // Price crossing key levels.
+          if (price != null && prev.price != null) {
+            if (buyBelow != null && prev.price > buyBelow && price <= buyBelow) {
+              this.raiseAlert(h.symbol, "price", "positive",
+                `${h.symbol}: dropped into the buy zone`,
+                `Price ${fmtNum(price)} is now at/below the accumulate-below level (${fmtNum(buyBelow)}).`);
+              raised++;
+            }
+            if (target != null && prev.price < target && price >= target) {
+              this.raiseAlert(h.symbol, "price", "info",
+                `${h.symbol}: hit the short-term target`,
+                `Price ${fmtNum(price)} reached the technical target (${fmtNum(target)}) — consider trimming.`);
+              raised++;
+            }
+            if (stop != null && prev.price > stop && price <= stop) {
+              this.raiseAlert(h.symbol, "price", "warning",
+                `${h.symbol}: broke below the stop level`,
+                `Price ${fmtNum(price)} fell through the technical stop (${fmtNum(stop)}).`);
+              raised++;
+            }
+            // Big daily move.
+            const movePct = ((price - prev.price) / prev.price) * 100;
+            if (Math.abs(movePct) >= 8) {
+              this.raiseAlert(h.symbol, "move", movePct > 0 ? "positive" : "warning",
+                `${h.symbol}: ${movePct > 0 ? "up" : "down"} ${Math.abs(Math.round(movePct))}% since last check`,
+                `Moved from ${fmtNum(prev.price)} to ${fmtNum(price)}.`);
+              raised++;
+            }
+          }
+        }
+
+        // Upsert snapshot.
+        this.sql`INSERT OR REPLACE INTO watch_snapshots (symbol, rating, score, valuation, price, buy_below, target, stop, filing_date, updated_at)
+          VALUES (${h.symbol}, ${c.rating}, ${c.score}, ${c.valuation ?? null}, ${price}, ${buyBelow}, ${target}, ${stop}, ${null}, ${Date.now()})`;
+      } catch {
+        /* per-symbol best-effort */
+      }
+    }
+
+    // Email a single digest of everything raised this run (one email, not one
+    // per alert — avoids inbox spam). No-ops cleanly if email isn't configured.
+    if (raised > 0) {
+      const fresh = this.sql<Alert>`SELECT id, symbol, kind, severity, title, detail, created_at, read FROM alerts WHERE created_at >= ${runStart} ORDER BY created_at ASC`;
+      if (fresh.length) {
+        const res = await sendAlertDigest(this.env, fresh as any);
+        if (!res.sent) console.log("alert email not sent:", res.reason);
+      }
+    }
+    return raised;
+  }
+}
+
+function fmtNum(n: number): string {
+  return n >= 1000 ? n.toLocaleString("en-US", { maximumFractionDigits: 0 }) : n.toFixed(2);
+}
+
+function detectSymbol(msg: string): string | null {
+  const m = msg.toUpperCase();
+  const known = ["GOLD", "SILVER", "BITCOIN", "ETHEREUM", "BTC", "ETH", "SOL", "XRP", "DOGE", "OIL", "COPPER", "PLATINUM", "SP500", "NASDAQ"];
+  for (const k of known) if (m.includes(k)) return k;
+  const dollar = msg.match(/\$([A-Za-z]{1,5})\b/);
+  if (dollar) return dollar[1].toUpperCase();
+  const ticker = msg.match(/\b([A-Z]{2,5})\b/);
+  if (ticker && !["I", "A", "THE", "AND", "FOR", "BUY", "SELL", "WHY", "HOW"].includes(ticker[1])) return ticker[1];
+  return null;
+}
+
+function buildFallback(sym: string | null, dataBlock: string): string {
+  if (!sym) {
+    return `Hi — I'm FinAgent. Pick a symbol (a stock like AAPL, an ETF, crypto like BTC, or a commodity like GOLD/SILVER) and I'll lay out the long-term value view and the short-term technical setup.\n\n${DISCLAIMER}`;
+  }
+  return `Here's the live, data-driven read on ${sym} (the AI narrator is briefly unavailable, so this is the computed analysis):\n\n${dataBlock}\n\n${DISCLAIMER}`;
+}
+
+// Wrap a stream so we can persist the full assistant text once it finishes.
+function captureStream(src: ReadableStream<Uint8Array>, onDone: (text: string) => void): ReadableStream<Uint8Array> {
+  const reader = src.getReader();
+  const decoder = new TextDecoder();
+  let acc = "";
+  return new ReadableStream({
+    async pull(controller) {
+      const { done, value } = await reader.read();
+      if (done) {
+        try { onDone(acc); } catch { /* best effort */ }
+        controller.close();
+        return;
+      }
+      acc += decoder.decode(value, { stream: true });
+      controller.enqueue(value);
+    },
+    cancel() {
+      reader.cancel().catch(() => {});
+    },
+  });
+}
