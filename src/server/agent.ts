@@ -8,6 +8,7 @@ import { getSymbolNews, newsToContext } from "./news";
 import { getScorecard, scorecardToContext } from "./fundamentals";
 import { getConviction, convictionToContext } from "./thesis";
 import { sendAlertDigest } from "./email";
+import { isAllowedModel } from "./models";
 import { withLiveData } from "./personas";
 
 const json = (data: unknown, status = 200) =>
@@ -159,6 +160,7 @@ export class StockChatAgent extends Agent<Env> {
       conversationId?: string;
       symbol?: string;
       message: string;
+      model?: string;
     };
     const now = Date.now();
     let conversationId = body.conversationId;
@@ -213,7 +215,7 @@ export class StockChatAgent extends Agent<Env> {
       this.sql`UPDATE conversations SET updated_at = ${Date.now()} WHERE id = ${conversationId}`;
     };
 
-    const aiStream = await this.runModelStream(llmMessages);
+    const aiStream = await this.runModelStream(llmMessages, body.model);
     if (aiStream) {
       return new Response(captureStream(aiSseToText(aiStream), persist), { headers });
     }
@@ -230,9 +232,13 @@ export class StockChatAgent extends Agent<Env> {
   // errors (code 3040) are retried with backoff before falling back to Llama.
   private async runModelStream(
     messages: ChatMessage[],
+    modelOverride?: string,
   ): Promise<ReadableStream<Uint8Array> | null> {
     const opts = this.env.AI_GATEWAY_ID ? { gateway: { id: this.env.AI_GATEWAY_ID } } : {};
-    const primary = this.env.AI_MODEL || "@cf/moonshotai/kimi-k2.6";
+    // Honor a user-selected model only if it's on the allowlist; else default.
+    const primary = isAllowedModel(modelOverride)
+      ? modelOverride
+      : this.env.AI_MODEL || "@cf/moonshotai/kimi-k2.6";
     const fallback = this.env.AI_FALLBACK_MODEL || "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
     const isKimi = /kimi|moonshot/i.test(primary);
     const input: Record<string, unknown> = { messages, stream: true, max_tokens: 1500 };

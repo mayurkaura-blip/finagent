@@ -179,6 +179,26 @@ export interface Alert {
   created_at: number;
   read: number;
 }
+export interface ChatModel {
+  id: string;
+  label: string;
+  vendor: string;
+  tagline: string;
+  contextK: number;
+  badge?: "recommended" | "fallback";
+  reasoning: boolean;
+}
+export interface CompareSide {
+  model: string;
+  text: string;
+  ms: number;
+  error?: string;
+}
+export interface CompareResult {
+  a: CompareSide;
+  b: CompareSide;
+  symbol: string | null;
+}
 export interface SearchHit { symbol: string; name: string; assetType: string }
 export interface FearGreed { value: number; classification: string; asOf: string; market: string; source: string }
 export interface Conversation { id: string; title: string; created_at: number; updated_at: number }
@@ -221,6 +241,13 @@ export const api = {
   screener: () => j<{ rows: ScreenerRow[]; asOf: string; source: string }>("/api/screener"),
   filings: (symbol: string) => j<FilingsResult>(`/api/filings?symbol=${encodeURIComponent(symbol)}`),
   conviction: (symbol: string) => j<Conviction>(`/api/conviction?symbol=${encodeURIComponent(symbol)}`),
+  models: () => j<{ models: ChatModel[] }>("/api/models"),
+  compare: (message: string, symbol: string | null, models: [string, string]) =>
+    j<CompareResult>("/api/compare", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message, symbol, models }),
+    }),
   alerts: () => j<{ alerts: Alert[]; unread: number }>("/api/alerts"),
   markAlertsRead: () => fetch("/api/alerts/read", { method: "POST" }).then((r) => r.json()),
   runMonitor: () => fetch("/api/alerts/run", { method: "POST" }).then((r) => r.json() as Promise<{ ok: boolean; newAlerts: number }>),
@@ -246,7 +273,7 @@ export const api = {
 
 // Streaming chat. Calls onDelta with each text chunk; resolves with conversationId.
 export async function streamChat(
-  body: { conversationId?: string; symbol?: string; message: string },
+  body: { conversationId?: string; symbol?: string; message: string; model?: string },
   onDelta: (full: string) => void,
 ): Promise<string | null> {
   const res = await fetch("/api/chat", {

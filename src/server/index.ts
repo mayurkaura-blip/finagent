@@ -7,6 +7,9 @@ import { getSymbolNews } from "./news";
 import { getScorecard, getScreener } from "./fundamentals";
 import { getFilingSummary } from "./filings";
 import { getConviction } from "./thesis";
+import { CHAT_MODELS, isAllowedModel } from "./models";
+import { buildDataBlock, systemForData, runModelOnce } from "./grounding";
+import type { ChatMessage } from "./types";
 import { verifyTurnstile } from "./turnstile";
 
 export { StockChatAgent };
@@ -104,6 +107,35 @@ export default {
         if (!sym) return json({ error: "symbol required" }, 400);
         try {
           return json(await getConviction(sym));
+        } catch (e: any) {
+          return json({ error: String(e?.message ?? e) }, 502);
+        }
+      }
+
+      if (path === "/api/models") {
+        return json({ models: CHAT_MODELS });
+      }
+      if (path === "/api/compare" && request.method === "POST") {
+        const body = (await request.json().catch(() => ({}))) as {
+          message?: string;
+          symbol?: string | null;
+          models?: string[];
+        };
+        const message = (body.message || "").trim();
+        if (!message) return json({ error: "message required" }, 400);
+        const picked = (body.models || []).filter(isAllowedModel);
+        if (picked.length !== 2) return json({ error: "exactly two valid models required" }, 400);
+        try {
+          const dataBlock = await buildDataBlock(body.symbol ?? null);
+          const messages: ChatMessage[] = [
+            { role: "system", content: systemForData(dataBlock) },
+            { role: "user", content: message },
+          ];
+          const [a, b] = await Promise.all([
+            runModelOnce(env, picked[0], messages),
+            runModelOnce(env, picked[1], messages),
+          ]);
+          return json({ a, b, symbol: body.symbol ?? null });
         } catch (e: any) {
           return json({ error: String(e?.message ?? e) }, 502);
         }

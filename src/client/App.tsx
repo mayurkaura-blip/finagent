@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, streamChat, type Analysis, type Conversation, type Conviction, type FearGreed, type NewsResult, type Scorecard, type WatchRow } from "./lib/api";
+import { api, streamChat, type Analysis, type ChatModel, type CompareResult, type Conversation, type Conviction, type FearGreed, type NewsResult, type Scorecard, type WatchRow } from "./lib/api";
 import Gate from "./components/Gate";
 import SymbolSearch from "./components/SymbolSearch";
 import FearGreedGauge from "./components/FearGreedGauge";
@@ -38,6 +38,10 @@ export default function App() {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [streaming, setStreaming] = useState("");
   const [busy, setBusy] = useState(false);
+  const [chatModels, setChatModels] = useState<ChatModel[]>([]);
+  const [chatModel, setChatModel] = useState<string>("@cf/moonshotai/kimi-k2.6");
+  const [compareResult, setCompareResult] = useState<CompareResult | null>(null);
+  const [comparing, setComparing] = useState(false);
 
   const [watch, setWatch] = useState<WatchRow[]>([]);
   const [watchLoading, setWatchLoading] = useState(false);
@@ -58,6 +62,7 @@ export default function App() {
   useEffect(() => {
     if (!gated) return;
     api.fearGreed().then(setFg).catch(() => {});
+    api.models().then((r) => setChatModels(r.models)).catch(() => {});
     refreshConversations();
     refreshWatch();
   }, [gated, refreshConversations, refreshWatch]);
@@ -105,7 +110,7 @@ export default function App() {
       setStreaming("");
       try {
         const convId = await streamChat(
-          { conversationId: activeId ?? undefined, symbol: symbol ?? undefined, message: text },
+          { conversationId: activeId ?? undefined, symbol: symbol ?? undefined, message: text, model: chatModel },
           (full) => setStreaming(full),
         );
         setStreaming((finalText) => {
@@ -121,7 +126,22 @@ export default function App() {
         setBusy(false);
       }
     },
-    [activeId, symbol, refreshConversations],
+    [activeId, symbol, refreshConversations, chatModel],
+  );
+
+  const compare = useCallback(
+    async (text: string, pair: [string, string]) => {
+      setComparing(true);
+      setCompareResult(null);
+      try {
+        setCompareResult(await api.compare(text, symbol, pair));
+      } catch {
+        setCompareResult(null);
+      } finally {
+        setComparing(false);
+      }
+    },
+    [symbol],
   );
 
   const openConversation = useCallback((id: string) => {
@@ -238,7 +258,20 @@ export default function App() {
           <>
             {/* center: chat */}
             <main className="flex-1 min-w-0 border-r border-white/8">
-              <ChatPanel messages={messages} streaming={streaming} busy={busy} symbol={symbol} onSend={send} />
+              <ChatPanel
+                messages={messages}
+                streaming={streaming}
+                busy={busy}
+                symbol={symbol}
+                onSend={send}
+                models={chatModels}
+                model={chatModel}
+                onModelChange={setChatModel}
+                onCompare={compare}
+                compareResult={compareResult}
+                comparing={comparing}
+                onClearCompare={() => setCompareResult(null)}
+              />
             </main>
 
             {/* right: analysis + value + news */}

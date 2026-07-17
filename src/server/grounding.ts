@@ -1,0 +1,76 @@
+// Shared grounding + non-streaming model runner. Builds the same live-data
+// context the chat agent uses (technical + conviction + fundamentals + news),
+// so the A/B compare endpoint reasons over identical inputs across models.
+
+import { analyzeSymbol, analysisToContext } from "./analyze";
+import { getScorecard, scorecardToContext } from "./fundamentals";
+import { getSymbolNews, newsToContext } from "./news";
+import { getConviction, convictionToContext } from "./thesis";
+import { withLiveData, SYSTEM_PROMPT } from "./personas";
+import { FALLBACK_MODEL } from "./models";
+import type { Env, ChatMessage } from "./types";
+
+// Assemble the authoritative live-data block for a symbol (all fetches cached).
+export async function buildDataBlock(symbol: string | null): Promise<string> {
+  if (!symbol) {
+    return "(no specific asset selected — answer generally and invite the user to pick a symbol for live analysis)";
+  }
+  const [aRes, nRes, sRes, cRes] = await Promise.allSettled([
+    analyzeSymbol(symbol),
+    getSymbolNews(symbol),
+    getScorecard(symbol),
+    getConviction(symbol),
+  ]);
+  let block =
+    aRes.status === "fulfilled"
+      ? analysisToContext(aRes.value)
+      : `(could not fetch live data for ${symbol} right now)`;
+  if (cRes.status === "fulfilled") block += `\n\n${convictionToContext(cRes.value)}`;
+  if (sRes.status === "fulfilled" && sRes.value.covered) block += `\n\n${scorecardToContext(sRes.value)}`;
+  if (nRes.status === "fulfilled" && nRes.value.articles.length) block += `\n\n${newsToContext(nRes.value)}`;
+  return block;
+}
+
+export function systemForData(dataBlock: string): string {
+  return dataBlock ? withLiveData(dataBlock) : SYSTEM_PROMPT;
+}
+
+// Run one model once (non-streaming) through the AI Gateway. Returns the text +
+// elapsed ms, or an error string. Used for A/B comparison.
+export async function runModelOnce(
+  env: Env,
+  model: string,
+  messages: ChatMessage[],
+): Promise<{ model: string; text: string; ms: number; error?: string }> {
+  const opts = env.AI_GATEWAY_ID ? { gateway: { id: env.AI_GATEWAY_ID } } : {};
+  const isKimi = /kimi|moonshot/i.test(model);
+  const input: Record<string, unknown> = { messages, max_tokens: 1200 };
+  if (isKimi) input.chat_template_kwargs = { thinking: false };
+  const started = Date.now();
+
+  const extract = (res: any): string => {
+    let t = res?.response ?? res?.choices?.[0]?.message?.content ?? "";
+    // Strip inline <think>…</think> blocks some reasoning models emit.
+    t = t.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+    return t;
+  };
+
+  try {
+    const res: any = await env.AI.run(model, input as any, opts as any);
+    const text = extract(res);
+    if (text) return { model, text, ms: Date.now() - started };
+    throw new Error("empty response");
+  } catch (e) {
+    // Fall back so the comparison still returns something useful.
+    if (model !== FALLBACK_MODEL) {
+      try {
+        const res: any = await env.AI.run(FALLBACK_MODEL, { messages, max_tokens: 1000 } as any, opts as any);
+        const text = extract(res);
+        return { model, text: text || "(no response)", ms: Date.now() - started, error: `primary failed (${e instanceof Error ? e.message : e}); showed fallback` };
+      } catch {
+        /* fall through */
+      }
+    }
+    return { model, text: "", ms: Date.now() - started, error: e instanceof Error ? e.message : String(e) };
+  }
+}
