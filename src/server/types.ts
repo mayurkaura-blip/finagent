@@ -8,6 +8,8 @@ export interface Env {
   AI_MODEL: string;
   AI_FALLBACK_MODEL?: string;
   AI_GATEWAY_ID?: string;
+  CF_AIG_TOKEN?: string; // AI Gateway auth token (secret) for the compat endpoint
+  CF_ACCOUNT_ID?: string; // optional override; defaults to the hardcoded account id
   TURNSTILE_SITEKEY: string;
   TURNSTILE_SECRET_KEY?: string;
   MARKET_API_KEY?: string; // optional upgrade seam (FMP/Finnhub/etc.)

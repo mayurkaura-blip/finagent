@@ -8,6 +8,7 @@ import { getSymbolNews, newsToContext } from "./news";
 import { getConviction, convictionToContext } from "./thesis";
 import { withLiveData, SYSTEM_PROMPT } from "./personas";
 import { FALLBACK_MODEL } from "./models";
+import { gatewayConfigured, gatewayText } from "./gateway";
 import type { Env, ChatMessage } from "./types";
 
 // Assemble the authoritative live-data block for a symbol (all fetches cached).
@@ -43,26 +44,37 @@ export async function runModelOnce(
   messages: ChatMessage[],
 ): Promise<{ model: string; text: string; ms: number; error?: string }> {
   const opts = env.AI_GATEWAY_ID ? { gateway: { id: env.AI_GATEWAY_ID } } : {};
-  const isKimi = /kimi|moonshot/i.test(model);
-  const input: Record<string, unknown> = { messages, max_tokens: 1200 };
-  if (isKimi) input.chat_template_kwargs = { thinking: false };
   const started = Date.now();
 
   const extract = (res: any): string => {
     let t = res?.response ?? res?.choices?.[0]?.message?.content ?? "";
-    // Strip inline <think>…</think> blocks some reasoning models emit.
     t = t.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
     return t;
   };
 
+  // 1) Primary: AI Gateway compat endpoint (dynamic route + centralized routing).
+  if (gatewayConfigured(env)) {
+    try {
+      const text = await gatewayText(env, { model, messages, stream: false, maxTokens: 1200 });
+      return { model, text, ms: Date.now() - started };
+    } catch (e) {
+      // fall through to the native binding
+      console.error(`gatewayText ${model}:`, e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  // 2) Fallback: native Workers AI binding (dynamic/* has no binding equivalent,
+  //    so map it to the configured default model).
+  const bindingModel = model.startsWith("@cf/") ? model : env.AI_MODEL || FALLBACK_MODEL;
+  const input: Record<string, unknown> = { messages, max_tokens: 1200 };
+  if (/kimi|moonshot/i.test(bindingModel)) input.chat_template_kwargs = { thinking: false };
   try {
-    const res: any = await env.AI.run(model, input as any, opts as any);
+    const res: any = await env.AI.run(bindingModel, input as any, opts as any);
     const text = extract(res);
     if (text) return { model, text, ms: Date.now() - started };
     throw new Error("empty response");
   } catch (e) {
-    // Fall back so the comparison still returns something useful.
-    if (model !== FALLBACK_MODEL) {
+    if (bindingModel !== FALLBACK_MODEL) {
       try {
         const res: any = await env.AI.run(FALLBACK_MODEL, { messages, max_tokens: 1000 } as any, opts as any);
         const text = extract(res);

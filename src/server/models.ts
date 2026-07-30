@@ -14,12 +14,20 @@ export interface ChatModel {
 
 export const CHAT_MODELS: ChatModel[] = [
   {
+    id: "dynamic/mydefaultroute",
+    label: "Smart Route (Gateway)",
+    vendor: "AI Gateway",
+    tagline: "Dynamic route — model, fallback & A/B managed in AI Gateway",
+    contextK: 262,
+    badge: "recommended",
+    reasoning: true,
+  },
+  {
     id: "@cf/moonshotai/kimi-k2.6",
     label: "Kimi K2.6",
     vendor: "Moonshot AI",
     tagline: "Frontier reasoning · 262K context — best for deep analysis",
     contextK: 262,
-    badge: "recommended",
     reasoning: true,
   },
   {
@@ -63,5 +71,5 @@ export function isAllowedModel(id: string | undefined | null): id is string {
   return !!id && ALLOWED.has(id);
 }
 
-export const DEFAULT_MODEL = "@cf/moonshotai/kimi-k2.6";
+export const DEFAULT_MODEL = "dynamic/mydefaultroute";
 export const FALLBACK_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";

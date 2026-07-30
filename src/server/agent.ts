@@ -8,7 +8,8 @@ import { getSymbolNews, newsToContext } from "./news";
 import { getScorecard, scorecardToContext } from "./fundamentals";
 import { getConviction, convictionToContext } from "./thesis";
 import { sendAlertDigest } from "./email";
-import { isAllowedModel } from "./models";
+import { isAllowedModel, DEFAULT_MODEL } from "./models";
+import { gatewayConfigured, gatewayStream } from "./gateway";
 import { withLiveData } from "./personas";
 
 const json = (data: unknown, status = 200) =>
@@ -234,28 +235,47 @@ export class StockChatAgent extends Agent<Env> {
     messages: ChatMessage[],
     modelOverride?: string,
   ): Promise<ReadableStream<Uint8Array> | null> {
+    // Honor a user-selected model only if it's on the allowlist; else default
+    // (the AI Gateway dynamic route).
+    const primary = isAllowedModel(modelOverride) ? modelOverride : DEFAULT_MODEL;
+
+    // 1) Primary path: route through the AI Gateway compat endpoint (dynamic
+    //    route + centralized fallback/observability). Retries transient errors.
+    if (gatewayConfigured(this.env)) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          return await gatewayStream(this.env, { model: primary, messages, stream: true, maxTokens: 1500 });
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          console.error(`gatewayStream ${primary} attempt ${attempt + 1}:`, msg);
+          if (!/5\d\d|capacity|429|rate|overload|temporarily/i.test(msg)) break;
+          await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+        }
+      }
+    }
+
+    // 2) Fallback path: native Workers AI binding, so chat never breaks even if
+    //    the gateway is misconfigured or unreachable.
     const opts = this.env.AI_GATEWAY_ID ? { gateway: { id: this.env.AI_GATEWAY_ID } } : {};
-    // Honor a user-selected model only if it's on the allowlist; else default.
-    const primary = isAllowedModel(modelOverride)
+    const bindingModel = isAllowedModel(modelOverride) && modelOverride.startsWith("@cf/")
       ? modelOverride
       : this.env.AI_MODEL || "@cf/moonshotai/kimi-k2.6";
     const fallback = this.env.AI_FALLBACK_MODEL || "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-    const isKimi = /kimi|moonshot/i.test(primary);
+    const isKimi = /kimi|moonshot/i.test(bindingModel);
     const input: Record<string, unknown> = { messages, stream: true, max_tokens: 1500 };
     if (isKimi) input.chat_template_kwargs = { thinking: false };
 
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        return (await this.env.AI.run(primary, input as any, opts as any)) as unknown as ReadableStream<Uint8Array>;
+        return (await this.env.AI.run(bindingModel, input as any, opts as any)) as unknown as ReadableStream<Uint8Array>;
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
-        console.error(`AI.run ${primary} attempt ${attempt + 1}:`, msg);
+        console.error(`AI.run ${bindingModel} attempt ${attempt + 1}:`, msg);
         if (!/capacity|3040|temporarily|429|rate|overload/i.test(msg)) break;
         await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
       }
     }
-
-    if (fallback && fallback !== primary) {
+    if (fallback && fallback !== bindingModel) {
       try {
         return (await this.env.AI.run(
           fallback,
