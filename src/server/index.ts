@@ -10,6 +10,7 @@ import { getConviction } from "./thesis";
 import { CHAT_MODELS, isAllowedModel } from "./models";
 import { buildDataBlock, systemForData, runModelOnce } from "./grounding";
 import type { ChatMessage } from "./types";
+import { handleMcp } from "./mcp";
 import { verifyTurnstile } from "./turnstile";
 
 export { StockChatAgent };
@@ -30,6 +31,11 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
+
+    // Remote MCP server — exposes FinAgent's analysis engine as MCP tools.
+    if (path === "/mcp") {
+      return handleMcp(request, env);
+    }
 
     if (path.startsWith("/api/")) {
       // ---- stateless data endpoints (no per-user state) ----
