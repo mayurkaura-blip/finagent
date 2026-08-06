@@ -14,6 +14,8 @@ import { getConviction, convictionToContext } from "./thesis";
 import { getSymbolNews, newsToContext } from "./news";
 import { getFilingSummary, filingsToContext } from "./filings";
 import { getCryptoFearGreed, searchSymbols } from "./market";
+import { getMacro, macroToContext } from "./macro";
+import { getAnalystView, analystToContext } from "./analysts";
 import type { Env } from "./types";
 
 const DEFAULT_PROTOCOL = "2025-06-18";
@@ -137,6 +139,28 @@ const TOOLS: McpTool[] = [
       void env;
       const fg = await getCryptoFearGreed();
       return { text: `Crypto Fear & Greed: ${fg.value} (${fg.classification}) as of ${fg.asOf} — source ${fg.source}.`, data: fg };
+    },
+  },
+  {
+    name: "get_macro",
+    title: "Macro backdrop (rates, inflation, USD)",
+    description:
+      "The live macro backdrop from FRED (St. Louis Fed): 10-year Treasury & real yields, inflation expectations, Fed funds rate, CPI, the broad US Dollar index, and VIX — plus a one-line read of what it means for gold/silver and rate-sensitive assets. Real yields are the dominant driver of precious metals.",
+    inputSchema: { type: "object", properties: {} },
+    run: async (_a, env) => {
+      const m = await getMacro(env);
+      return { text: macroToContext(m), data: m };
+    },
+  },
+  {
+    name: "get_analyst_view",
+    title: "Analyst consensus",
+    description:
+      "Wall-Street analyst consensus from Finnhub (Strong Buy → Strong Sell, with the vote breakdown) plus company profile — a forward-looking view that complements the backward-looking SEC-filing scorecard. US-listed stocks only.",
+    inputSchema: { type: "object", properties: { symbol: sym }, required: ["symbol"] },
+    run: async (a, env) => {
+      const v = await getAnalystView(env, String(a.symbol));
+      return { text: analystToContext(v), data: v };
     },
   },
   {

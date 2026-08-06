@@ -132,7 +132,7 @@ export default {
         const picked = (body.models || []).filter(isAllowedModel);
         if (picked.length !== 2) return json({ error: "exactly two valid models required" }, 400);
         try {
-          const dataBlock = await buildDataBlock(body.symbol ?? null);
+          const dataBlock = await buildDataBlock(body.symbol ?? null, env);
           const messages: ChatMessage[] = [
             { role: "system", content: systemForData(dataBlock) },
             { role: "user", content: message },

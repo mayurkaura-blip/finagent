@@ -13,6 +13,8 @@ export interface Env {
   TURNSTILE_SITEKEY: string;
   TURNSTILE_SECRET_KEY?: string;
   MARKET_API_KEY?: string; // optional upgrade seam (FMP/Finnhub/etc.)
+  FRED_API_KEY?: string; // St. Louis Fed FRED — macro series (rates/CPI/USD)
+  FINNHUB_API_KEY?: string; // Finnhub — analyst consensus + company profile
   SEND_EMAIL?: unknown; // Cloudflare Email send binding (present once email is onboarded)
   ALERT_EMAIL?: string; // recipient for watchlist alert emails
   EMAIL_FROM?: string; // sender address on an Email-Service-onboarded (sub)domain

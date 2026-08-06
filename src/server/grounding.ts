@@ -6,21 +6,29 @@ import { analyzeSymbol, analysisToContext } from "./analyze";
 import { getScorecard, scorecardToContext } from "./fundamentals";
 import { getSymbolNews, newsToContext } from "./news";
 import { getConviction, convictionToContext } from "./thesis";
+import { getMacro, macroConfigured, macroToContext } from "./macro";
+import { getAnalystView, analystsConfigured, analystToContext } from "./analysts";
 import { withLiveData, SYSTEM_PROMPT } from "./personas";
 import { FALLBACK_MODEL } from "./models";
 import { gatewayConfigured, gatewayText } from "./gateway";
 import type { Env, ChatMessage } from "./types";
 
 // Assemble the authoritative live-data block for a symbol (all fetches cached).
-export async function buildDataBlock(symbol: string | null): Promise<string> {
+// Macro (FRED) + analyst consensus (Finnhub) are included only when their API
+// keys are configured — they short-circuit instantly otherwise, so no latency cost.
+export async function buildDataBlock(symbol: string | null, env: Env): Promise<string> {
   if (!symbol) {
     return "(no specific asset selected — answer generally and invite the user to pick a symbol for live analysis)";
   }
-  const [aRes, nRes, sRes, cRes] = await Promise.allSettled([
+  const wantMacro = macroConfigured(env);
+  const wantAnalyst = analystsConfigured(env);
+  const [aRes, nRes, sRes, cRes, mRes, anRes] = await Promise.allSettled([
     analyzeSymbol(symbol),
     getSymbolNews(symbol),
     getScorecard(symbol),
     getConviction(symbol),
+    wantMacro ? getMacro(env) : Promise.resolve(null),
+    wantAnalyst ? getAnalystView(env, symbol) : Promise.resolve(null),
   ]);
   let block =
     aRes.status === "fulfilled"
@@ -28,7 +36,9 @@ export async function buildDataBlock(symbol: string | null): Promise<string> {
       : `(could not fetch live data for ${symbol} right now)`;
   if (cRes.status === "fulfilled") block += `\n\n${convictionToContext(cRes.value)}`;
   if (sRes.status === "fulfilled" && sRes.value.covered) block += `\n\n${scorecardToContext(sRes.value)}`;
+  if (anRes.status === "fulfilled" && anRes.value && anRes.value.available) block += `\n\n${analystToContext(anRes.value)}`;
   if (nRes.status === "fulfilled" && nRes.value.articles.length) block += `\n\n${newsToContext(nRes.value)}`;
+  if (mRes.status === "fulfilled" && mRes.value && mRes.value.available) block += `\n\n${macroToContext(mRes.value)}`;
   return block;
 }
 

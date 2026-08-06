@@ -7,6 +7,8 @@ import { resolveSymbol } from "./market";
 import { getSymbolNews, newsToContext } from "./news";
 import { getScorecard, scorecardToContext } from "./fundamentals";
 import { getConviction, convictionToContext } from "./thesis";
+import { getMacro, macroConfigured, macroToContext } from "./macro";
+import { getAnalystView, analystsConfigured, analystToContext } from "./analysts";
 import { sendAlertDigest } from "./email";
 import { isAllowedModel, DEFAULT_MODEL } from "./models";
 import { gatewayConfigured, gatewayStream } from "./gateway";
@@ -179,11 +181,15 @@ export class StockChatAgent extends Agent<Env> {
       // Fetch price analysis, fundamentals, news, and the blended fund-manager
       // conviction in parallel. Underlying fetches are cached, so conviction
       // (which reuses them) is cheap. This gives the model the full PM picture.
-      const [analysisRes, newsRes, scoreRes, convRes] = await Promise.allSettled([
+      const wantMacro = macroConfigured(this.env);
+      const wantAnalyst = analystsConfigured(this.env);
+      const [analysisRes, newsRes, scoreRes, convRes, macroRes, analystRes] = await Promise.allSettled([
         analyzeSymbol(sym),
         getSymbolNews(sym),
         getScorecard(sym),
         getConviction(sym),
+        wantMacro ? getMacro(this.env) : Promise.resolve(null),
+        wantAnalyst ? getAnalystView(this.env, sym) : Promise.resolve(null),
       ]);
       if (analysisRes.status === "fulfilled") {
         dataBlock = analysisToContext(analysisRes.value);
@@ -195,6 +201,12 @@ export class StockChatAgent extends Agent<Env> {
       }
       if (scoreRes.status === "fulfilled" && scoreRes.value.covered) {
         dataBlock += `\n\n${scorecardToContext(scoreRes.value)}`;
+      }
+      if (analystRes.status === "fulfilled" && analystRes.value && analystRes.value.available) {
+        dataBlock += `\n\n${analystToContext(analystRes.value)}`;
+      }
+      if (macroRes.status === "fulfilled" && macroRes.value && macroRes.value.available) {
+        dataBlock += `\n\n${macroToContext(macroRes.value)}`;
       }
       if (newsRes.status === "fulfilled" && newsRes.value.articles.length) {
         dataBlock += `\n\n${newsToContext(newsRes.value)}`;
