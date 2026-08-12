@@ -25,7 +25,14 @@ export function aiSseToText(src: ReadableStream<Uint8Array>): ReadableStream<Uin
         const t = line.trim();
         if (!t.startsWith("data:")) continue;
         const data = t.slice(5).trim();
-        if (data === "[DONE]") continue;
+        // Close as soon as the provider signals end-of-stream. Critical: the AI
+        // Gateway compat endpoint keeps the connection open after [DONE], so
+        // waiting for the source to EOF would hang the Worker indefinitely.
+        if (data === "[DONE]") {
+          controller.close();
+          reader.cancel().catch(() => {});
+          return;
+        }
         try {
           const j = JSON.parse(data);
           // OpenAI-style delta (Kimi). Only the answer text, not reasoning.

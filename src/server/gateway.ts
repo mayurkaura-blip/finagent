@@ -61,14 +61,24 @@ export async function gatewayStream(env: Env, o: GatewayOpts): Promise<ReadableS
     max_tokens: o.maxTokens ?? 1500,
   };
   if (needsThinkingOff(o.model)) body.chat_template_kwargs = { thinking: false };
-  const res = await fetch(compatUrl(env), {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${env.CF_AIG_TOKEN}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(body),
-  });
+  // Abort if the gateway doesn't return response headers promptly, so a stalled
+  // connection can't hang the Worker (the caller falls back to the AI binding).
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 20000);
+  let res: Response;
+  try {
+    res = await fetch(compatUrl(env), {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.CF_AIG_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+      signal: ctl.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
   if (!res.ok || !res.body) {
     const detail = await res.text().catch(() => "");
     throw new Error(`gateway ${res.status}: ${detail.slice(0, 200)}`);
