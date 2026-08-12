@@ -1,7 +1,7 @@
 import { Agent } from "agents";
 import type { Env, ChatMessage, WatchItem, Alert } from "./types";
 import { DISCLAIMER } from "./types";
-import { aiSseToText, textToChunkedStream } from "./stream";
+import { textToChunkedStream } from "./stream";
 import { analyzeSymbol, analysisToContext } from "./analyze";
 import { resolveSymbol } from "./market";
 import { getSymbolNews, newsToContext } from "./news";
@@ -10,8 +10,7 @@ import { getConviction, convictionToContext } from "./thesis";
 import { getMacro, macroConfigured, macroToContext } from "./macro";
 import { getAnalystView, analystsConfigured, analystToContext } from "./analysts";
 import { sendAlertDigest } from "./email";
-import { isAllowedModel, DEFAULT_MODEL } from "./models";
-import { gatewayConfigured, gatewayStream } from "./gateway";
+import { isAllowedModel } from "./models";
 import { withLiveData } from "./personas";
 
 const json = (data: unknown, status = 200) =>
@@ -228,72 +227,67 @@ export class StockChatAgent extends Agent<Env> {
       this.sql`UPDATE conversations SET updated_at = ${Date.now()} WHERE id = ${conversationId}`;
     };
 
-    const aiStream = await this.runModelStream(llmMessages, body.model);
-    if (aiStream) {
-      return new Response(captureStream(aiSseToText(aiStream), persist), { headers });
-    }
-    // Both models unavailable → deterministic, data-grounded fallback.
-    const fallback = buildFallback(sym, dataBlock);
-    return new Response(captureStream(textToChunkedStream(fallback), persist), {
-      headers: { ...headers, "x-ai-error": "models unavailable" },
-    });
+    // Generate the full answer (non-streaming), then stream it to the client in
+    // small chunks. This is deliberately NOT a passthrough of the model's SSE
+    // stream: routing Workers AI streams (binding or gateway) through the Worker
+    // proved to hang — the upstream stream never signals close, so the client
+    // waited the full request timeout even though the text had arrived. A
+    // non-streaming call returns a complete response we can persist and then
+    // emit through textToChunkedStream, which terminates cleanly every time.
+    const answer = await this.runModelText(llmMessages, body.model);
+    const ok = !!(answer && answer.trim());
+    const text = ok ? (answer as string) : buildFallback(sym, dataBlock);
+    persist(text);
+    const respHeaders: Record<string, string> = { ...headers };
+    if (!ok) respHeaders["x-ai-error"] = "models unavailable";
+    return new Response(textToChunkedStream(text), { headers: respHeaders });
   }
 
-  // Run the chat model: Kimi K2.6 primary, Llama 3.3 fallback. Kimi's "thinking"
-  // mode is disabled (chat_template_kwargs.thinking=false) so the whole token
-  // budget produces the answer instead of hidden reasoning; transient capacity
-  // errors (code 3040) are retried with backoff before falling back to Llama.
-  private async runModelStream(
+  // Generate the full chat answer (NON-streaming) via the Workers AI binding,
+  // routed through the AI Gateway for observability. Returns the complete text
+  // (with any <think> block stripped) or null if all models fail. Kimi's
+  // "thinking" mode is disabled so the token budget yields the answer, not hidden
+  // reasoning. Default (dynamic route / non-@cf selection) maps to Llama 3.3 —
+  // fast, reliable, no cold-start/thinking surprises; Kimi is used only when the
+  // user explicitly selects it.
+  private async runModelText(
     messages: ChatMessage[],
     modelOverride?: string,
-  ): Promise<ReadableStream<Uint8Array> | null> {
-    // Honor a user-selected model only if it's on the allowlist; else default
-    // (the AI Gateway dynamic route).
-    const primary = isAllowedModel(modelOverride) ? modelOverride : DEFAULT_MODEL;
-
-    // 1) Primary path: route through the AI Gateway compat endpoint (dynamic
-    //    route + centralized fallback/observability). Retries transient errors.
-    if (gatewayConfigured(this.env)) {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          return await gatewayStream(this.env, { model: primary, messages, stream: true, maxTokens: 1500 });
-        } catch (e) {
-          const msg = e instanceof Error ? e.message : String(e);
-          console.error(`gatewayStream ${primary} attempt ${attempt + 1}:`, msg);
-          if (!/5\d\d|capacity|429|rate|overload|temporarily/i.test(msg)) break;
-          await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
-        }
-      }
-    }
-
-    // 2) Fallback path: native Workers AI binding, so chat never breaks even if
-    //    the gateway is misconfigured or unreachable.
+  ): Promise<string | null> {
     const opts = this.env.AI_GATEWAY_ID ? { gateway: { id: this.env.AI_GATEWAY_ID } } : {};
-    const bindingModel = isAllowedModel(modelOverride) && modelOverride.startsWith("@cf/")
-      ? modelOverride
-      : this.env.AI_MODEL || "@cf/moonshotai/kimi-k2.6";
+    const primary =
+      isAllowedModel(modelOverride) && modelOverride.startsWith("@cf/")
+        ? modelOverride
+        : "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
     const fallback = this.env.AI_FALLBACK_MODEL || "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-    const isKimi = /kimi|moonshot/i.test(bindingModel);
-    const input: Record<string, unknown> = { messages, stream: true, max_tokens: 1500 };
-    if (isKimi) input.chat_template_kwargs = { thinking: false };
+
+    const extract = (res: any): string => {
+      let t = res?.response ?? res?.choices?.[0]?.message?.content ?? "";
+      return String(t).replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+    };
+    const runOne = async (model: string): Promise<string> => {
+      const input: Record<string, unknown> = { messages, max_tokens: 1500 };
+      if (/kimi|moonshot/i.test(model)) input.chat_template_kwargs = { thinking: false };
+      const res = await this.env.AI.run(model, input as any, opts as any);
+      return extract(res);
+    };
 
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        return (await this.env.AI.run(bindingModel, input as any, opts as any)) as unknown as ReadableStream<Uint8Array>;
+        const t = await runOne(primary);
+        if (t) return t;
+        throw new Error("empty response");
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
-        console.error(`AI.run ${bindingModel} attempt ${attempt + 1}:`, msg);
-        if (!/capacity|3040|temporarily|429|rate|overload/i.test(msg)) break;
+        console.error(`AI.run ${primary} attempt ${attempt + 1}:`, msg);
+        if (!/capacity|3040|temporarily|429|rate|overload|empty/i.test(msg)) break;
         await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
       }
     }
-    if (fallback && fallback !== bindingModel) {
+    if (fallback && fallback !== primary) {
       try {
-        return (await this.env.AI.run(
-          fallback,
-          { messages, stream: true, max_tokens: 1200 } as any,
-          opts as any,
-        )) as unknown as ReadableStream<Uint8Array>;
+        const t = await runOne(fallback);
+        if (t) return t;
       } catch (e) {
         console.error(`AI.run fallback ${fallback}:`, e instanceof Error ? e.message : String(e));
       }
@@ -443,26 +437,4 @@ function buildFallback(sym: string | null, dataBlock: string): string {
     return `Hi — I'm FinAgent. Pick a symbol (a stock like AAPL, an ETF, crypto like BTC, or a commodity like GOLD/SILVER) and I'll lay out the long-term value view and the short-term technical setup.\n\n${DISCLAIMER}`;
   }
   return `Here's the live, data-driven read on ${sym} (the AI narrator is briefly unavailable, so this is the computed analysis):\n\n${dataBlock}\n\n${DISCLAIMER}`;
-}
-
-// Wrap a stream so we can persist the full assistant text once it finishes.
-function captureStream(src: ReadableStream<Uint8Array>, onDone: (text: string) => void): ReadableStream<Uint8Array> {
-  const reader = src.getReader();
-  const decoder = new TextDecoder();
-  let acc = "";
-  return new ReadableStream({
-    async pull(controller) {
-      const { done, value } = await reader.read();
-      if (done) {
-        try { onDone(acc); } catch { /* best effort */ }
-        controller.close();
-        return;
-      }
-      acc += decoder.decode(value, { stream: true });
-      controller.enqueue(value);
-    },
-    cancel() {
-      reader.cancel().catch(() => {});
-    },
-  });
 }
