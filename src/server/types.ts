@@ -221,6 +221,43 @@ export interface ScreenerRow {
   qualityScore: number | null;
 }
 
+// ---------------------------------------------------------------- Clean Picks
+export interface CleanCheck {
+  id: string;
+  label: string;
+  status: "pass" | "fail" | "partial";
+  detail: string;
+}
+
+export interface CleanResult {
+  symbol: string;
+  name: string;
+  covered: boolean;
+  reason?: string;
+  compliant: boolean;
+  purityScore: number; // 0-100
+  checks: CleanCheck[];
+  disqualifiers: string[];
+  asOf: string;
+  source: string;
+}
+
+export interface CleanScreenerRow {
+  symbol: string;
+  name: string;
+  purityScore: number;
+  grade: string;
+  valuation: string;
+  stance: string;
+  price: number | null;
+  roe: number | null;
+  debtToEquity: number | null;
+  fcf: number | null;
+  pe: number | null;
+  marginOfSafety: number | null;
+  qualityScore: number | null;
+}
+
 export interface FilingRef {
   form: string;
   filingDate: string;

@@ -10,7 +10,8 @@ import { getConviction, convictionToContext } from "./thesis";
 import { getMacro, macroConfigured, macroToContext } from "./macro";
 import { getAnalystView, analystsConfigured, analystToContext } from "./analysts";
 import { sendAlertDigest } from "./email";
-import { isAllowedModel } from "./models";
+import { isAllowedModel, DEFAULT_MODEL } from "./models";
+import { gatewayConfigured, gatewayText } from "./gateway";
 import { withLiveData } from "./personas";
 
 const json = (data: unknown, status = 200) =>
@@ -243,50 +244,69 @@ export class StockChatAgent extends Agent<Env> {
     return new Response(textToChunkedStream(text), { headers: respHeaders });
   }
 
-  // Generate the full chat answer (NON-streaming) via the Workers AI binding,
-  // routed through the AI Gateway for observability. Returns the complete text
-  // (with any <think> block stripped) or null if all models fail. Kimi's
-  // "thinking" mode is disabled so the token budget yields the answer, not hidden
-  // reasoning. Default (dynamic route / non-@cf selection) maps to Llama 3.3 —
-  // fast, reliable, no cold-start/thinking surprises; Kimi is used only when the
-  // user explicitly selects it.
+  // Generate the full chat answer (NON-streaming), then the caller emits it via
+  // textToChunkedStream (which closes cleanly — no stream-passthrough hang).
+  //
+  // Primary path is the AI Gateway compat endpoint using the user's dynamic route
+  // (dynamic/mydefaultroute → their chosen model, managed in the gateway). Kimi's
+  // "thinking" mode is disabled so the token budget yields the answer. If the
+  // gateway is unconfigured/unavailable, fall back to the native Workers AI
+  // binding so chat never breaks. Returns the text, or null if everything fails.
   private async runModelText(
     messages: ChatMessage[],
     modelOverride?: string,
   ): Promise<string | null> {
+    const selected = isAllowedModel(modelOverride) ? modelOverride : DEFAULT_MODEL;
+
+    // 1) AI Gateway compat (honors the dynamic route + explicit model selections).
+    if (gatewayConfigured(this.env)) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const t = await gatewayText(this.env, { model: selected, messages, stream: false, maxTokens: 1500 });
+          if (t) return t;
+          throw new Error("empty response");
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          console.error(`gatewayText ${selected} attempt ${attempt + 1}:`, msg);
+          if (!/5\d\d|capacity|429|rate|overload|temporarily|empty/i.test(msg)) break;
+          await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+        }
+      }
+    }
+
+    // 2) Native Workers AI binding fallback. dynamic/* has no binding equivalent,
+    //    so map it to the configured Kimi default (or Llama if unset).
     const opts = this.env.AI_GATEWAY_ID ? { gateway: { id: this.env.AI_GATEWAY_ID } } : {};
-    const primary =
-      isAllowedModel(modelOverride) && modelOverride.startsWith("@cf/")
-        ? modelOverride
+    const bindingModel = selected.startsWith("@cf/")
+      ? selected
+      : this.env.AI_MODEL && this.env.AI_MODEL.startsWith("@cf/")
+        ? this.env.AI_MODEL
         : "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
     const fallback = this.env.AI_FALLBACK_MODEL || "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-
     const extract = (res: any): string => {
-      let t = res?.response ?? res?.choices?.[0]?.message?.content ?? "";
+      const t = res?.response ?? res?.choices?.[0]?.message?.content ?? "";
       return String(t).replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
     };
-    const runOne = async (model: string): Promise<string> => {
+    const runBinding = async (model: string): Promise<string> => {
       const input: Record<string, unknown> = { messages, max_tokens: 1500 };
       if (/kimi|moonshot/i.test(model)) input.chat_template_kwargs = { thinking: false };
-      const res = await this.env.AI.run(model, input as any, opts as any);
-      return extract(res);
+      return extract(await this.env.AI.run(model, input as any, opts as any));
     };
-
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const t = await runOne(primary);
+        const t = await runBinding(bindingModel);
         if (t) return t;
         throw new Error("empty response");
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
-        console.error(`AI.run ${primary} attempt ${attempt + 1}:`, msg);
+        console.error(`AI.run ${bindingModel} attempt ${attempt + 1}:`, msg);
         if (!/capacity|3040|temporarily|429|rate|overload|empty/i.test(msg)) break;
         await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
       }
     }
-    if (fallback && fallback !== primary) {
+    if (fallback !== bindingModel) {
       try {
-        const t = await runOne(fallback);
+        const t = await runBinding(fallback);
         if (t) return t;
       } catch (e) {
         console.error(`AI.run fallback ${fallback}:`, e instanceof Error ? e.message : String(e));

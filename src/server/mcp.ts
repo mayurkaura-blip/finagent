@@ -16,6 +16,7 @@ import { getFilingSummary, filingsToContext } from "./filings";
 import { getCryptoFearGreed, searchSymbols } from "./market";
 import { getMacro, macroToContext } from "./macro";
 import { getAnalystView, analystToContext } from "./analysts";
+import { getCleanResult, getCleanScreener } from "./shariah";
 import type { Env } from "./types";
 
 const DEFAULT_PROTOCOL = "2025-06-18";
@@ -161,6 +162,40 @@ const TOOLS: McpTool[] = [
     run: async (a, env) => {
       const v = await getAnalystView(env, String(a.symbol));
       return { text: analystToContext(v), data: v };
+    },
+  },
+  {
+    name: "get_clean_result",
+    title: "Clean Picks — single-stock screen",
+    description:
+      "Checks whether a single US-listed stock passes Clean Picks criteria: (1) business activity not in a restricted industry, (2) debt/assets < 33 %, (3) liquid assets/assets < 33 %, (4) receivables/assets < 45 %. Returns a compliance verdict, purity score (0–100), and per-check details sourced from SEC 10-K filings.",
+    inputSchema: { type: "object", properties: { symbol: sym }, required: ["symbol"] },
+    run: async (a, env) => {
+      void env;
+      const c = await getCleanResult(String(a.symbol));
+      const text = c.covered
+        ? `${c.symbol} — ${c.compliant ? "CLEAN ✓" : "NOT CLEAN ✗"} (purity ${c.purityScore}/100). ${
+            c.disqualifiers.length ? "Disqualifiers: " + c.disqualifiers.join("; ") : "All screens passed."
+          }\n${c.checks.map(ch => `  [${ch.status === "pass" ? "✓" : ch.status === "fail" ? "✗" : "~"}] ${ch.label}: ${ch.detail}`).join("\n")}`
+        : `${c.symbol}: ${c.reason}`;
+      return { text, data: c };
+    },
+  },
+  {
+    name: "screen_clean_picks",
+    title: "Clean Picks screener",
+    description:
+      "Screens a curated universe of quality US large-caps through the Clean Picks criteria (restricted-industry exclusion + 3 balance-sheet ratio tests from SEC 10-K filings). Returns only compliant companies, ranked by quality score and margin of safety.",
+    inputSchema: { type: "object", properties: {} },
+    run: async (_a, env) => {
+      void env;
+      const s = await getCleanScreener();
+      const text =
+        `CLEAN PICKS SCREENER — ${s.rows.length} compliant name(s), source ${s.source}:\n` +
+        s.rows.slice(0, 12).map((r, i) =>
+          `  ${i + 1}. ${r.symbol} — grade ${r.grade}, ${r.valuation}, MoS ${r.marginOfSafety ?? "?"}%, purity ${r.purityScore}/100`
+        ).join("\n");
+      return { text, data: s };
     },
   },
   {

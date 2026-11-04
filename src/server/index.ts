@@ -5,6 +5,7 @@ import { searchSymbols, getCryptoFearGreed } from "./market";
 import { analyzeSymbol } from "./analyze";
 import { getSymbolNews } from "./news";
 import { getScorecard, getScreener } from "./fundamentals";
+import { getCleanResult, getCleanScreener } from "./shariah";
 import { getFilingSummary } from "./filings";
 import { getConviction } from "./thesis";
 import { CHAT_MODELS, isAllowedModel } from "./models";
@@ -98,6 +99,16 @@ export default {
         } catch (e: any) {
           return json({ error: String(e?.message ?? e) }, 502);
         }
+      }
+      if (path === "/api/clean") {
+        const sym = url.searchParams.get("symbol");
+        if (!sym) return json({ error: "symbol required" }, 400);
+        try { return json(await getCleanResult(sym)); }
+        catch (e: any) { return json({ error: String(e?.message ?? e) }, 502); }
+      }
+      if (path === "/api/clean-screener") {
+        try { return json(await getCleanScreener()); }
+        catch (e: any) { return json({ error: String(e?.message ?? e) }, 502); }
       }
       if (path === "/api/filings") {
         const sym = url.searchParams.get("symbol");

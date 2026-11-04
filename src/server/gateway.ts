@@ -95,14 +95,23 @@ export async function gatewayText(env: Env, o: GatewayOpts): Promise<string> {
     max_tokens: o.maxTokens ?? 1200,
   };
   if (needsThinkingOff(o.model)) body.chat_template_kwargs = { thinking: false };
-  const res = await fetch(compatUrl(env), {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${env.CF_AIG_TOKEN}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(body),
-  });
+  // Hard timeout so a stalled gateway call can't hang the Worker; caller falls back.
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 30000);
+  let res: Response;
+  try {
+    res = await fetch(compatUrl(env), {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.CF_AIG_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+      signal: ctl.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
     throw new Error(`gateway ${res.status}: ${detail.slice(0, 200)}`);

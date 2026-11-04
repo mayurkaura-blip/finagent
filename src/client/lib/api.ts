@@ -199,6 +199,20 @@ export interface CompareResult {
   b: CompareSide;
   symbol: string | null;
 }
+export interface CleanCheck { id: string; label: string; status: "pass" | "fail" | "partial"; detail: string }
+export interface CleanResult {
+  symbol: string; name: string; covered: boolean; reason?: string;
+  compliant: boolean; purityScore: number;
+  checks: CleanCheck[]; disqualifiers: string[];
+  asOf: string; source: string;
+}
+export interface CleanScreenerRow {
+  symbol: string; name: string; purityScore: number;
+  grade: string; valuation: string; stance: string;
+  price: number | null; roe: number | null; debtToEquity: number | null;
+  fcf: number | null; pe: number | null;
+  marginOfSafety: number | null; qualityScore: number | null;
+}
 export interface SearchHit { symbol: string; name: string; assetType: string }
 export interface FearGreed { value: number; classification: string; asOf: string; market: string; source: string }
 export interface Conversation { id: string; title: string; created_at: number; updated_at: number }
@@ -239,6 +253,8 @@ export const api = {
   news: (symbol: string) => j<NewsResult>(`/api/news?symbol=${encodeURIComponent(symbol)}`),
   fundamentals: (symbol: string) => j<Scorecard>(`/api/fundamentals?symbol=${encodeURIComponent(symbol)}`),
   screener: () => j<{ rows: ScreenerRow[]; asOf: string; source: string }>("/api/screener"),
+  clean: (symbol: string) => j<CleanResult>(`/api/clean?symbol=${encodeURIComponent(symbol)}`),
+  cleanScreener: () => j<{ rows: CleanScreenerRow[]; asOf: string; source: string }>("/api/clean-screener"),
   filings: (symbol: string) => j<FilingsResult>(`/api/filings?symbol=${encodeURIComponent(symbol)}`),
   conviction: (symbol: string) => j<Conviction>(`/api/conviction?symbol=${encodeURIComponent(symbol)}`),
   models: () => j<{ models: ChatModel[] }>("/api/models"),
