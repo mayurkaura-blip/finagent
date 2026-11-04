@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, streamChat, type Analysis, type ChatModel, type CompareResult, type Conversation, type Conviction, type FearGreed, type NewsResult, type Scorecard, type WatchRow } from "./lib/api";
+import { api, streamChat, type Analysis, type ChatModel, type CleanResult, type CompareResult, type Conversation, type Conviction, type FearGreed, type NewsResult, type Scorecard, type WatchRow } from "./lib/api";
 import Gate from "./components/Gate";
 import SymbolSearch from "./components/SymbolSearch";
 import FearGreedGauge from "./components/FearGreedGauge";
@@ -32,6 +32,7 @@ export default function App() {
   const [fundamentalsLoading, setFundamentalsLoading] = useState(false);
   const [conviction, setConviction] = useState<Conviction | null>(null);
   const [convictionLoading, setConvictionLoading] = useState(false);
+  const [cleanResult, setCleanResult] = useState<CleanResult | null>(null);
   const [fg, setFg] = useState<FearGreed | null>(null);
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -94,6 +95,9 @@ export default function App() {
       .then(setFundamentals)
       .catch(() => setFundamentals(null))
       .finally(() => setFundamentalsLoading(false));
+    // Clean Picks compliance check (US stocks only; degrades gracefully otherwise).
+    setCleanResult(null);
+    api.clean(sym).then(setCleanResult).catch(() => setCleanResult(null));
     // Blended fund-manager conviction (fuses all lenses).
     setConviction(null);
     setConvictionLoading(true);
@@ -289,6 +293,36 @@ export default function App() {
             <section className="w-[300px] lg:w-[420px] shrink-0 overflow-y-auto p-4 space-y-4 hidden lg:block">
               {symbol || analysisLoading ? (
                 <>
+                  {cleanResult && (
+                    <div className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl ring-1 fade-up ${
+                      cleanResult.covered
+                        ? cleanResult.compliant
+                          ? "bg-emerald-500/10 ring-emerald-500/30"
+                          : "bg-white/5 ring-white/10"
+                        : "hidden"
+                    }`}>
+                      {cleanResult.covered && cleanResult.compliant ? (
+                        <>
+                          <span className="text-emerald-400 text-base font-bold shrink-0">✦</span>
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-emerald-300">Clean Pick</div>
+                            <div className="text-[10px] text-emerald-500 leading-snug">Passes all 4 screens — business activity, debt, liquid assets &amp; receivables</div>
+                          </div>
+                          <span className="ml-auto shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300">{cleanResult.purityScore}/100</span>
+                        </>
+                      ) : cleanResult.covered && !cleanResult.compliant ? (
+                        <>
+                          <span className="text-slate-500 text-base shrink-0">✦</span>
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-slate-400">Not a Clean Pick</div>
+                            <div className="text-[10px] text-slate-600 leading-snug truncate max-w-[260px]">
+                              {cleanResult.disqualifiers[0] ?? "Does not pass all screens"}
+                            </div>
+                          </div>
+                        </>
+                      ) : null}
+                    </div>
+                  )}
                   <ConvictionCard data={conviction} loading={convictionLoading} />
                   <AnalysisCard analysis={analysis} loading={analysisLoading} onWatch={addWatch} inWatchlist={inWatchlist} />
                   <BuffettCard data={fundamentals} loading={fundamentalsLoading} />
