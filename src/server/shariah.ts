@@ -65,26 +65,32 @@ function isRestricted(sic: number): { restricted: boolean; reason: string } {
   return { restricted: false, reason: "" };
 }
 
-// ---------------------------------------------------------------- EDGAR helpers
-type Pt = { val: number; end: string; filed: string };
-
-function latestFY(facts: any, concepts: string[], unit = "USD"): number | null {
-  const gaap = facts?.facts?.["us-gaap"] ?? {};
-  for (const c of concepts) {
-    const series: any[] = gaap[c]?.units?.[unit];
-    if (!Array.isArray(series) || !series.length) continue;
-    const annual = series.filter((x: any) => x.form === "10-K");
-    if (!annual.length) continue;
-    // Dedupe by period-end, latest filed wins
-    const byEnd = new Map<string, Pt>();
-    for (const x of annual) {
-      const prev = byEnd.get(x.end);
-      if (!prev || Date.parse(x.filed) > Date.parse(prev.filed)) {
-        byEnd.set(x.end, { val: x.val, end: x.end, filed: x.filed });
+// ---------------------------------------------------------------- EDGAR helpers — lightweight companyconcept
+// Use the per-metric companyconcept endpoint (~50 KB each) rather than the
+// full companyfacts file (~3.7 MB per company). This is 70× lighter per
+// company and avoids the Worker CPU-time limit when screening 30 companies.
+async function fetchConcept(cik: string, concepts: string[], unit = "USD"): Promise<number | null> {
+  for (const concept of concepts) {
+    try {
+      const json = await cached(`concept:${cik}:${concept}`, 12 * 60 * 60_000, () =>
+        secJson(`https://data.sec.gov/api/xbrl/companyconcept/CIK${cik}/us-gaap/${concept}.json`),
+      );
+      const series: any[] = json?.units?.[unit];
+      if (!Array.isArray(series) || !series.length) continue;
+      const annual = series.filter((x: any) => x.form === "10-K");
+      if (!annual.length) continue;
+      const byEnd = new Map<string, { val: number; end: string; filed: string }>();
+      for (const x of annual) {
+        const prev = byEnd.get(x.end);
+        if (!prev || Date.parse(x.filed) > Date.parse(prev.filed)) {
+          byEnd.set(x.end, { val: x.val, end: x.end, filed: x.filed });
+        }
       }
+      const pts = [...byEnd.values()].sort((a, b) => Date.parse(a.end) - Date.parse(b.end));
+      if (pts.length) return pts[pts.length - 1].val;
+    } catch {
+      /* try next concept */
     }
-    const pts = [...byEnd.values()].sort((a, b) => Date.parse(a.end) - Date.parse(b.end));
-    if (pts.length) return pts[pts.length - 1].val;
   }
   return null;
 }
@@ -101,13 +107,10 @@ async function buildCleanResult(sym: string): Promise<CleanResult> {
     return notCovered(sym, "No SEC filing found — Clean Picks covers US-listed stocks only (not ETFs, crypto, or foreign issuers).");
   }
 
-  // Fetch SIC + companyfacts in parallel
-  const [sub, facts] = await Promise.all([
-    cached(`sub:${ref.cik}`, 7 * 24 * 60 * 60_000, () =>
-      secJson(`https://data.sec.gov/submissions/CIK${ref.cik}.json`)),
-    cached(`facts:clean:${ref.cik}`, 12 * 60 * 60_000, () =>
-      secJson(`https://data.sec.gov/api/xbrl/companyfacts/CIK${ref.cik}.json`)),
-  ]);
+  // Stage 1: fetch SIC only (tiny ~10 KB). Early-exit for restricted industries
+  // before spending any CPU on financial-metric fetches.
+  const sub = await cached(`sub:${ref.cik}`, 7 * 24 * 60 * 60_000, () =>
+    secJson(`https://data.sec.gov/submissions/CIK${ref.cik}.json`));
 
   const sic = Number(sub?.sic) || 0;
   const sicDesc = sub?.sicDescription || "";
@@ -125,23 +128,26 @@ async function buildCleanResult(sym: string): Promise<CleanResult> {
   checks.push({ id: "business", label: "Business activity", status: "pass",
     detail: `SIC ${sic} — ${sicDesc || "not in any restricted category"}` });
 
-  // ---- Fetch financial ratios ----
-  const assets  = latestFY(facts, ["Assets"]);
-  const ltDebt  = latestFY(facts, ["LongTermDebtNoncurrent", "LongTermDebt"]);
-  const cash    = latestFY(facts, [
-    "CashAndCashEquivalentsAtCarryingValue",
-    "CashCashEquivalentsAndShortTermInvestments",
-    "Cash",
-  ]);
-  const stInv   = latestFY(facts, [
-    "ShortTermInvestments",
-    "AvailableForSaleSecuritiesCurrent",
-    "MarketableSecuritiesCurrent",
-  ]);
-  const ar      = latestFY(facts, [
-    "AccountsReceivableNetCurrent",
-    "ReceivablesNetCurrent",
-    "AccountsAndOtherReceivablesNetCurrent",
+  // Stage 2: fetch the 4 specific metrics via lightweight companyconcept endpoints
+  // (~50 KB each vs 3.7 MB for full companyfacts). Parallel fetches for speed.
+  const [assets, ltDebt, cash, stInv, ar] = await Promise.all([
+    fetchConcept(ref.cik, ["Assets"]),
+    fetchConcept(ref.cik, ["LongTermDebtNoncurrent", "LongTermDebt"]),
+    fetchConcept(ref.cik, [
+      "CashAndCashEquivalentsAtCarryingValue",
+      "CashCashEquivalentsAndShortTermInvestments",
+      "Cash",
+    ]),
+    fetchConcept(ref.cik, [
+      "ShortTermInvestments",
+      "AvailableForSaleSecuritiesCurrent",
+      "MarketableSecuritiesCurrent",
+    ]),
+    fetchConcept(ref.cik, [
+      "AccountsReceivableNetCurrent",
+      "ReceivablesNetCurrent",
+      "AccountsAndOtherReceivablesNetCurrent",
+    ]),
   ]);
 
   const pct = (n: number | null, d: number | null) =>
@@ -212,47 +218,48 @@ function notCovered(sym: string, reason: string): CleanResult {
 
 // ---------------------------------------------------------------- screener
 // Applies clean screens on the full SCREENER_UNIVERSE, returning only compliant
-// companies ranked by quality score (same quality logic as Value Picks so the
-// two tabs are directly comparable).
-import { SCREENER_UNIVERSE, getScorecard } from "./fundamentals";
+// Screener: apply clean screens across the full universe, return compliant companies
+// sorted by purity score. We deliberately do NOT call getScorecard here — that loads
+// 3.7 MB per company and would exceed the Worker CPU budget across 30 names.
+// Users get the full Buffett scorecard, conviction rating, and technicals when they
+// click any company from the Clean Picks table (right-rail analysis panel).
+import { SCREENER_UNIVERSE } from "./fundamentals";
+import { getChart } from "./market";
 
 export async function getCleanScreener(): Promise<{ rows: CleanScreenerRow[]; asOf: string; source: string }> {
-  return cached("clean-screener:v1", 12 * 60 * 60_000, async () => {
+  return cached("clean-screener:v2", 12 * 60 * 60_000, async () => {
     const rows: CleanScreenerRow[] = [];
-    const concurrency = 3;
-    for (let i = 0; i < SCREENER_UNIVERSE.length; i += concurrency) {
-      const batch = SCREENER_UNIVERSE.slice(i, i + concurrency);
-      const results = await Promise.allSettled(batch.map(async t => {
-        const [clean, scorecard] = await Promise.allSettled([getCleanResult(t), getScorecard(t)]);
-        return { ticker: t, clean, scorecard };
-      }));
-      for (const r of results) {
-        if (r.status !== "fulfilled") continue;
-        const { clean, scorecard } = r.value;
-        if (clean.status !== "fulfilled" || !clean.value.compliant) continue;
-        const c = clean.value;
-        const s = scorecard.status === "fulfilled" ? scorecard.value : null;
+    // Sequential to stay comfortably under the CPU limit on cold start.
+    // The per-company fetch is now ~200 KB (submissions + 4 concept files)
+    // vs ~3.7 MB for companyfacts, so serial is fast enough.
+    for (const ticker of SCREENER_UNIVERSE) {
+      try {
+        const clean = await getCleanResult(ticker);
+        if (!clean.compliant) continue;
+        // Lightweight live price — no SEC needed, already cached in market.ts.
+        let price: number | null = null;
+        try {
+          const chart = await getChart(ticker, "5d");
+          price = chart.quote.price;
+        } catch { /* price stays null */ }
         rows.push({
-          symbol: c.symbol,
-          name: c.name,
-          purityScore: c.purityScore,
-          grade: s?.grade ?? "?",
-          valuation: s?.valuation ?? "unknown",
-          stance: s?.stance ?? "pass",
-          price: s?.price ?? null,
-          roe: s?.metrics.roe ?? null,
-          debtToEquity: s?.metrics.debtToEquity ?? null,
-          fcf: s?.metrics.fcf ?? null,
-          pe: s?.metrics.pe ?? null,
-          marginOfSafety: s?.marginOfSafety ?? null,
-          qualityScore: s?.qualityScore ?? null,
+          symbol: clean.symbol,
+          name: clean.name,
+          purityScore: clean.purityScore,
+          grade: "—",
+          valuation: "—",
+          stance: "—",
+          price,
+          roe: null,
+          debtToEquity: null,
+          fcf: null,
+          pe: null,
+          marginOfSafety: null,
+          qualityScore: null,
         });
-      }
+      } catch { /* skip failures */ }
     }
-    // Sort: undervalued + high quality first
-    const score = (r: CleanScreenerRow) =>
-      (r.qualityScore ?? 0) * 10 + Math.max(-30, Math.min(60, r.marginOfSafety ?? -50));
-    rows.sort((a, b) => score(b) - score(a));
+    rows.sort((a, b) => b.purityScore - a.purityScore);
     return { rows, asOf: new Date().toISOString(), source: "SEC EDGAR (10-K filings)" };
   });
 }
