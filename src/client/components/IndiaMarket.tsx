@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type IndiaMarketData, type IndiaIndexQuote, type NiftyMover } from "../lib/api";
 import { fmt, pct, changeColor } from "../lib/format";
+import NiftyScreener from "./NiftyScreener";
 
 function IndexCard({ q }: { q: IndiaIndexQuote }) {
   const up = (q.changePct ?? 0) >= 0;
@@ -64,6 +65,9 @@ export default function IndiaMarket({ onSelect }: { onSelect: (sym: string) => v
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
             {data.indices.map(q => <IndexCard key={q.symbol} q={q} />)}
           </div>
+
+          {/* Nifty 50 screener */}
+          <NiftyScreener onSelect={onSelect} />
 
           {/* search prompt */}
           <div className="card p-4 mb-6 flex items-center gap-3">

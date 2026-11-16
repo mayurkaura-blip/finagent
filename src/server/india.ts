@@ -121,7 +121,7 @@ export async function getIndiaIndices(): Promise<{ indices: IndiaIndexQuote[]; a
   });
 }
 
-// ---------------------------------------------------------------- Nifty 50 movers
+// ---------------------------------------------------------------- Nifty 50 movers (for top-level index widget)
 export interface NiftyMover {
   symbol: string;
   name: string;
@@ -148,6 +148,67 @@ export async function getNifty50Movers(): Promise<{ movers: NiftyMover[]; asOf: 
       .filter(m => m.changePct != null)
       .sort((a, b) => (b.changePct ?? 0) - (a.changePct ?? 0));
     return { movers, asOf: new Date().toISOString() };
+  });
+}
+
+// ---------------------------------------------------------------- Nifty 50 screener
+// Full technical analysis for every stock in the universe — same kind of data
+// the US Value Picks table shows, but sourced from Yahoo Finance (no SEC required).
+// Fundamental (Buffett) scorecard is unavailable: Indian companies file with SEBI,
+// not the SEC, so the EDGAR-based scorecard has no data for them.
+import { analyzeSymbol } from "./analyze";
+
+export interface NiftyScreenerRow {
+  symbol: string;       // display (e.g. RELIANCE)
+  yahooSymbol: string;  // e.g. RELIANCE.NS
+  name: string;
+  price: number | null;
+  changePct: number | null;
+  trend: "up" | "down" | "sideways";
+  rsi14: number | null;
+  macdBull: boolean | null;
+  stance: string;       // accumulate | hold | watch | reduce | avoid
+  conviction: string;   // low | medium | high
+  entry: number | null;
+  stop: number | null;
+  target: number | null;
+  support: number | null;
+  resistance: number | null;
+}
+
+const STANCE_ORDER: Record<string, number> = {
+  accumulate: 0, hold: 1, watch: 2, reduce: 3, avoid: 4
+};
+
+export async function getNifty50Screener(): Promise<{ rows: NiftyScreenerRow[]; asOf: string }> {
+  return cached("nifty50-screener", 10 * 60_000, async () => {
+    const rows: NiftyScreenerRow[] = [];
+    // Sequential to stay under CPU + Yahoo rate limits
+    for (const yahooSym of NIFTY50_UNIVERSE) {
+      try {
+        const analysis = await analyzeSymbol(yahooSym);
+        const { quote: q, technicals: t, targets: tg } = analysis;
+        rows.push({
+          symbol: yahooSym.replace(".NS", ""),
+          yahooSymbol: yahooSym,
+          name: q.name,
+          price: q.price,
+          changePct: q.changePct,
+          trend: t.trend,
+          rsi14: t.rsi14,
+          macdBull: t.macd != null && t.macdSignal != null ? t.macd > t.macdSignal : null,
+          stance: tg.stance,
+          conviction: tg.conviction,
+          entry: tg.shortTerm.entry,
+          stop: tg.shortTerm.stop,
+          target: tg.shortTerm.target,
+          support: t.support,
+          resistance: t.resistance,
+        });
+      } catch { /* skip failures silently */ }
+    }
+    rows.sort((a, b) => (STANCE_ORDER[a.stance] ?? 9) - (STANCE_ORDER[b.stance] ?? 9));
+    return { rows, asOf: new Date().toISOString() };
   });
 }
 

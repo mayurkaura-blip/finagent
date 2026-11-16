@@ -7,7 +7,7 @@ import { getSymbolNews } from "./news";
 import { getScorecard, getScreener } from "./fundamentals";
 import { getCleanResult, getCleanScreener } from "./shariah";
 import { getDayTradeSetup, runTimeMachine } from "./daytrader";
-import { getIndiaIndices, getNifty50Movers, indiaMarketStatus } from "./india";
+import { getIndiaIndices, getNifty50Movers, getNifty50Screener, indiaMarketStatus } from "./india";
 import { getFilingSummary } from "./filings";
 import { getConviction } from "./thesis";
 import { CHAT_MODELS, isAllowedModel } from "./models";
@@ -101,6 +101,10 @@ export default {
         } catch (e: any) {
           return json({ error: String(e?.message ?? e) }, 502);
         }
+      }
+      if (path === "/api/india-screener") {
+        try { return json(await getNifty50Screener()); }
+        catch (e: any) { return json({ error: String(e?.message ?? e) }, 502); }
       }
       if (path === "/api/india-indices") {
         try {
