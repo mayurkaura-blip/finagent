@@ -7,6 +7,7 @@ import { getSymbolNews } from "./news";
 import { getScorecard, getScreener } from "./fundamentals";
 import { getCleanResult, getCleanScreener } from "./shariah";
 import { getDayTradeSetup, runTimeMachine } from "./daytrader";
+import { getIndiaIndices, getNifty50Movers, indiaMarketStatus } from "./india";
 import { getFilingSummary } from "./filings";
 import { getConviction } from "./thesis";
 import { CHAT_MODELS, isAllowedModel } from "./models";
@@ -100,6 +101,12 @@ export default {
         } catch (e: any) {
           return json({ error: String(e?.message ?? e) }, 502);
         }
+      }
+      if (path === "/api/india-indices") {
+        try {
+          const [indices, movers] = await Promise.all([getIndiaIndices(), getNifty50Movers()]);
+          return json({ ...indices, movers: movers.movers, marketStatus: indiaMarketStatus(Date.now()) });
+        } catch (e: any) { return json({ error: String(e?.message ?? e) }, 502); }
       }
       if (path === "/api/daysetup") {
         const sym = url.searchParams.get("symbol");

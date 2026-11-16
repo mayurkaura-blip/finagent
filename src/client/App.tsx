@@ -11,6 +11,7 @@ import CleanPicks from "./components/CleanPicks";
 import NewsFeed from "./components/NewsFeed";
 import FilingsCard from "./components/FilingsCard";
 import DayTradeCard from "./components/DayTradeCard";
+import IndiaMarket from "./components/IndiaMarket";
 import AlertsFeed from "./components/AlertsFeed";
 import ChatPanel from "./components/ChatPanel";
 import Sidebar from "./components/Sidebar";
@@ -23,7 +24,7 @@ interface Msg {
 export default function App() {
   const [gated, setGated] = useState<boolean>(() => localStorage.getItem("finagent_ok") === "1");
 
-  const [view, setView] = useState<"chat" | "picks" | "clean">("chat");
+  const [view, setView] = useState<"chat" | "picks" | "clean" | "india">("chat");
   const [symbol, setSymbol] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [analysisLoading, setAnalysisLoading] = useState(false);
@@ -239,6 +240,12 @@ export default function App() {
           >
             ✦ Clean Picks
           </button>
+          <button
+            onClick={() => setView("india")}
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold transition ${view === "india" ? "bg-white/10 text-white" : "text-slate-400 hover:text-slate-200"}`}
+          >
+            🇮🇳 India
+          </button>
         </nav>
         <div className="flex-1 flex justify-center">
           <SymbolSearch onSelect={selectSymbol} />
@@ -275,6 +282,10 @@ export default function App() {
         ) : view === "clean" ? (
           <main className="flex-1 min-w-0 overflow-y-auto">
             <CleanPicks onSelect={selectSymbol} />
+          </main>
+        ) : view === "india" ? (
+          <main className="flex-1 min-w-0 overflow-y-auto">
+            <IndiaMarket onSelect={selectSymbol} />
           </main>
         ) : (
           <>

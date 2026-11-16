@@ -199,6 +199,11 @@ export interface CompareResult {
   b: CompareSide;
   symbol: string | null;
 }
+// India market
+export interface IndiaIndexQuote { symbol: string; label: string; short: string; price: number|null; changePct: number|null; asOf: string }
+export interface NiftyMover { symbol: string; name: string; price: number|null; changePct: number|null }
+export interface IndiaMarketStatus { open: boolean; label: string; next: string }
+export interface IndiaMarketData { indices: IndiaIndexQuote[]; movers: NiftyMover[]; marketOpen: boolean; asOf: string; marketStatus: IndiaMarketStatus }
 // Day Trade Setup
 export interface ORBResult { status: string; orbHigh: number|null; orbLow: number|null; orbMid: number|null; triggerPrice: number|null; triggerTime: string|null; currentPrice: number|null; asOf: string }
 export interface ExitPlan { entry: number; stop: number; target: number; risk: number; rewardRisk: number; flatBy: string }
@@ -261,6 +266,7 @@ export const api = {
   clean: (symbol: string) => j<CleanResult>(`/api/clean?symbol=${encodeURIComponent(symbol)}`),
   cleanScreener: () => j<{ rows: CleanScreenerRow[]; asOf: string; source: string }>("/api/clean-screener"),
   filings: (symbol: string) => j<FilingsResult>(`/api/filings?symbol=${encodeURIComponent(symbol)}`),
+  indiaIndices: () => j<IndiaMarketData>("/api/india-indices"),
   daySetup: (symbol: string) => j<DayTradeSetup>(`/api/daysetup?symbol=${encodeURIComponent(symbol)}`),
   timeMachine: (symbol: string, entry: number, stop: number, target: number) =>
     j<TimeMachineResult>(`/api/timemachine?symbol=${encodeURIComponent(symbol)}&entry=${entry}&stop=${stop}&target=${target}`),

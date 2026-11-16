@@ -90,6 +90,43 @@ const INDEX: Record<string, { y: string; sym: string; name: string }> = {
   NASDAQ: { y: "^IXIC", sym: "NASDAQ", name: "Nasdaq Composite" },
   DOW: { y: "^DJI", sym: "DOW", name: "Dow Jones" },
   VIX: { y: "^VIX", sym: "VIX", name: "CBOE Volatility Index" },
+  // Indian indices
+  NIFTY: { y: "^NSEI", sym: "NIFTY", name: "Nifty 50" },
+  NIFTY50: { y: "^NSEI", sym: "NIFTY", name: "Nifty 50" },
+  SENSEX: { y: "^BSESN", sym: "SENSEX", name: "BSE Sensex" },
+  BSE: { y: "^BSESN", sym: "SENSEX", name: "BSE Sensex" },
+  BANKNIFTY: { y: "^NSEBANK", sym: "BANKNIFTY", name: "Bank Nifty" },
+  NIFTYBANK: { y: "^NSEBANK", sym: "BANKNIFTY", name: "Bank Nifty" },
+  NIFTYIT: { y: "^CNXIT", sym: "NIFTYIT", name: "Nifty IT" },
+};
+
+// Indian NSE stocks — common name → Yahoo .NS symbol.
+const NSE_STOCKS: Record<string, { y: string; name: string }> = {
+  RELIANCE: { y: "RELIANCE.NS", name: "Reliance Industries" },
+  TCS:      { y: "TCS.NS",      name: "Tata Consultancy Services" },
+  INFY:     { y: "INFY.NS",     name: "Infosys" },
+  INFOSYS:  { y: "INFY.NS",     name: "Infosys" },
+  HDFCBANK: { y: "HDFCBANK.NS", name: "HDFC Bank" },
+  ICICIBANK:{ y: "ICICIBANK.NS",name: "ICICI Bank" },
+  SBIN:     { y: "SBIN.NS",     name: "State Bank of India" },
+  SBI:      { y: "SBIN.NS",     name: "State Bank of India" },
+  LT:       { y: "LT.NS",       name: "Larsen & Toubro" },
+  WIPRO:    { y: "WIPRO.NS",    name: "Wipro" },
+  HCLTECH:  { y: "HCLTECH.NS",  name: "HCL Technologies" },
+  MARUTI:   { y: "MARUTI.NS",   name: "Maruti Suzuki" },
+  SUNPHARMA:{ y: "SUNPHARMA.NS",name: "Sun Pharmaceutical" },
+  TITAN:    { y: "TITAN.NS",    name: "Titan Company" },
+  ITC:      { y: "ITC.NS",      name: "ITC Limited" },
+  AXISBANK: { y: "AXISBANK.NS", name: "Axis Bank" },
+  BAJFINANCE:{ y:"BAJFINANCE.NS",name:"Bajaj Finance" },
+  KOTAKBANK:{ y: "KOTAKBANK.NS",name: "Kotak Mahindra Bank" },
+  BHARTIARTL:{ y:"BHARTIARTL.NS",name:"Bharti Airtel" },
+  AIRTEL:   { y: "BHARTIARTL.NS",name:"Bharti Airtel" },
+  HINDUNILVR:{ y:"HINDUNILVR.NS",name:"Hindustan Unilever" },
+  HUL:      { y: "HINDUNILVR.NS",name:"Hindustan Unilever" },
+  POWERGRID:{ y: "POWERGRID.NS", name:"Power Grid Corp" },
+  ASIANPAINT:{ y:"ASIANPAINT.NS",name:"Asian Paints" },
+  ULTRACEMCO:{ y:"ULTRACEMCO.NS",name:"UltraTech Cement" },
 };
 
 export interface Resolved {
@@ -101,6 +138,11 @@ export interface Resolved {
 }
 
 export function resolveSymbol(raw: string): Resolved {
+  // Pass .NS symbols through directly as Indian NSE equities.
+  if (/^[A-Z0-9]+\.NS$/i.test(raw.trim())) {
+    const upper = raw.trim().toUpperCase();
+    return { assetType: "equity", display: upper, name: upper, yahoo: upper };
+  }
   const key = raw.trim().toUpperCase().replace(/^\$/, "").replace(/-USD$/, "");
   if (CRYPTO[key]) {
     const c = CRYPTO[key];
@@ -113,6 +155,11 @@ export function resolveSymbol(raw: string): Resolved {
   if (INDEX[key]) {
     const i = INDEX[key];
     return { assetType: "index", display: i.sym, name: i.name, yahoo: i.y };
+  }
+  // Indian NSE stocks (common names without .NS suffix)
+  if (NSE_STOCKS[key]) {
+    const s = NSE_STOCKS[key];
+    return { assetType: "equity", display: key, name: s.name, yahoo: s.y };
   }
   // default: treat as equity/ETF ticker on Yahoo
   return { assetType: "equity", display: key, name: key, yahoo: key };
