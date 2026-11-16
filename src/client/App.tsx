@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, streamChat, type Analysis, type ChatModel, type CleanResult, type CompareResult, type Conversation, type Conviction, type FearGreed, type NewsResult, type Scorecard, type WatchRow } from "./lib/api";
+import { api, streamChat, type Analysis, type ChatModel, type CleanResult, type CompareResult, type Conversation, type Conviction, type DayTradeSetup, type FearGreed, type NewsResult, type Scorecard, type WatchRow } from "./lib/api";
 import Gate from "./components/Gate";
 import SymbolSearch from "./components/SymbolSearch";
 import FearGreedGauge from "./components/FearGreedGauge";
@@ -10,6 +10,7 @@ import ValuePicks from "./components/ValuePicks";
 import CleanPicks from "./components/CleanPicks";
 import NewsFeed from "./components/NewsFeed";
 import FilingsCard from "./components/FilingsCard";
+import DayTradeCard from "./components/DayTradeCard";
 import AlertsFeed from "./components/AlertsFeed";
 import ChatPanel from "./components/ChatPanel";
 import Sidebar from "./components/Sidebar";
@@ -33,6 +34,8 @@ export default function App() {
   const [conviction, setConviction] = useState<Conviction | null>(null);
   const [convictionLoading, setConvictionLoading] = useState(false);
   const [cleanResult, setCleanResult] = useState<CleanResult | null>(null);
+  const [daySetup, setDaySetup] = useState<DayTradeSetup | null>(null);
+  const [daySetupLoading, setDaySetupLoading] = useState(false);
   const [fg, setFg] = useState<FearGreed | null>(null);
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -98,6 +101,10 @@ export default function App() {
     // Clean Picks compliance check (US stocks only; degrades gracefully otherwise).
     setCleanResult(null);
     api.clean(sym).then(setCleanResult).catch(() => setCleanResult(null));
+    // Day Trade Setup — ORB detection + exit plan (US equities only; fast ~1-3s).
+    setDaySetup(null);
+    setDaySetupLoading(true);
+    api.daySetup(sym).then(setDaySetup).catch(() => setDaySetup(null)).finally(() => setDaySetupLoading(false));
     // Blended fund-manager conviction (fuses all lenses).
     setConviction(null);
     setConvictionLoading(true);
@@ -324,6 +331,7 @@ export default function App() {
                     </div>
                   )}
                   <ConvictionCard data={conviction} loading={convictionLoading} />
+                  <DayTradeCard data={daySetup} loading={daySetupLoading} />
                   <AnalysisCard analysis={analysis} loading={analysisLoading} onWatch={addWatch} inWatchlist={inWatchlist} />
                   <BuffettCard data={fundamentals} loading={fundamentalsLoading} />
                   <FilingsCard symbol={symbol} />

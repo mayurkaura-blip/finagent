@@ -222,6 +222,51 @@ export interface ScreenerRow {
 }
 
 // ---------------------------------------------------------------- Clean Picks
+// ---------------------------------------------------------------- Day Trade Setup
+export interface ORBResult {
+  status: "pre-open" | "forming" | "triggered" | "waiting" | "expired" | "market-closed" | "no-data";
+  orbHigh: number | null;
+  orbLow: number | null;
+  orbMid: number | null;
+  triggerPrice: number | null;
+  triggerTime: string | null;
+  currentPrice: number | null;
+  asOf: string;
+}
+
+export interface ExitPlan {
+  entry: number;
+  stop: number;
+  target: number;
+  risk: number;
+  rewardRisk: number;
+  flatBy: string;
+}
+
+export interface TimeMachineResult {
+  replays: number;
+  targetHit: number;
+  stopHit: number;
+  neither: number;
+  winRate: number | null;
+  targetPct: number;
+  stopPct: number;
+  neitherPct: number;
+  sessionsUsed: number;
+  note: string;
+}
+
+export interface DayTradeSetup {
+  symbol: string;
+  orb: ORBResult;
+  exitPlan: ExitPlan | null;
+  timeMachine: TimeMachineResult | null;
+  congressLink: string;
+  congressSearchUrl: string;
+  asOf: string;
+  disclaimer: string;
+}
+
 export interface CleanCheck {
   id: string;
   label: string;

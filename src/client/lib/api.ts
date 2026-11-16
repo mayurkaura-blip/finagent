@@ -199,6 +199,11 @@ export interface CompareResult {
   b: CompareSide;
   symbol: string | null;
 }
+// Day Trade Setup
+export interface ORBResult { status: string; orbHigh: number|null; orbLow: number|null; orbMid: number|null; triggerPrice: number|null; triggerTime: string|null; currentPrice: number|null; asOf: string }
+export interface ExitPlan { entry: number; stop: number; target: number; risk: number; rewardRisk: number; flatBy: string }
+export interface TimeMachineResult { replays: number; targetHit: number; stopHit: number; neither: number; winRate: number|null; targetPct: number; stopPct: number; neitherPct: number; sessionsUsed: number; note: string }
+export interface DayTradeSetup { symbol: string; orb: ORBResult; exitPlan: ExitPlan|null; timeMachine: TimeMachineResult|null; congressLink: string; congressSearchUrl: string; asOf: string; disclaimer: string }
 export interface CleanCheck { id: string; label: string; status: "pass" | "fail" | "partial"; detail: string }
 export interface CleanResult {
   symbol: string; name: string; covered: boolean; reason?: string;
@@ -256,6 +261,9 @@ export const api = {
   clean: (symbol: string) => j<CleanResult>(`/api/clean?symbol=${encodeURIComponent(symbol)}`),
   cleanScreener: () => j<{ rows: CleanScreenerRow[]; asOf: string; source: string }>("/api/clean-screener"),
   filings: (symbol: string) => j<FilingsResult>(`/api/filings?symbol=${encodeURIComponent(symbol)}`),
+  daySetup: (symbol: string) => j<DayTradeSetup>(`/api/daysetup?symbol=${encodeURIComponent(symbol)}`),
+  timeMachine: (symbol: string, entry: number, stop: number, target: number) =>
+    j<TimeMachineResult>(`/api/timemachine?symbol=${encodeURIComponent(symbol)}&entry=${entry}&stop=${stop}&target=${target}`),
   conviction: (symbol: string) => j<Conviction>(`/api/conviction?symbol=${encodeURIComponent(symbol)}`),
   models: () => j<{ models: ChatModel[] }>("/api/models"),
   compare: (message: string, symbol: string | null, models: [string, string]) =>

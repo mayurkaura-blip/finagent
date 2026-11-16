@@ -6,6 +6,7 @@ import { analyzeSymbol } from "./analyze";
 import { getSymbolNews } from "./news";
 import { getScorecard, getScreener } from "./fundamentals";
 import { getCleanResult, getCleanScreener } from "./shariah";
+import { getDayTradeSetup, runTimeMachine } from "./daytrader";
 import { getFilingSummary } from "./filings";
 import { getConviction } from "./thesis";
 import { CHAT_MODELS, isAllowedModel } from "./models";
@@ -99,6 +100,21 @@ export default {
         } catch (e: any) {
           return json({ error: String(e?.message ?? e) }, 502);
         }
+      }
+      if (path === "/api/daysetup") {
+        const sym = url.searchParams.get("symbol");
+        if (!sym) return json({ error: "symbol required" }, 400);
+        try { return json(await getDayTradeSetup(sym)); }
+        catch (e: any) { return json({ error: String(e?.message ?? e) }, 502); }
+      }
+      if (path === "/api/timemachine") {
+        const sym   = url.searchParams.get("symbol");
+        const entry  = Number(url.searchParams.get("entry"));
+        const stop   = Number(url.searchParams.get("stop"));
+        const target = Number(url.searchParams.get("target"));
+        if (!sym || !entry || !stop || !target) return json({ error: "symbol, entry, stop, target required" }, 400);
+        try { return json(await runTimeMachine(sym, entry, stop, target)); }
+        catch (e: any) { return json({ error: String(e?.message ?? e) }, 502); }
       }
       if (path === "/api/clean") {
         const sym = url.searchParams.get("symbol");
