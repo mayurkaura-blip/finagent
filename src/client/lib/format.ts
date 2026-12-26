@@ -76,6 +76,11 @@ export function bigUSD(n: number | null | undefined): string {
   return `${sign}$${a.toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
 }
 
+// Whole days from now until an ISO date (negative = past).
+export function daysUntil(iso: string): number {
+  return Math.ceil((Date.parse(iso) - Date.now()) / 86_400_000);
+}
+
 // Compact relative time, e.g. "3h ago", "2d ago".
 export function timeAgo(ms: number): string {
   if (!ms || !isFinite(ms)) return "";

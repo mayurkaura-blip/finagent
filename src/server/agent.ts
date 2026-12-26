@@ -9,6 +9,7 @@ import { getScorecard, scorecardToContext } from "./fundamentals";
 import { getConviction, convictionToContext } from "./thesis";
 import { getMacro, macroConfigured, macroToContext } from "./macro";
 import { getAnalystView, analystsConfigured, analystToContext } from "./analysts";
+import { getEarnings, getEarningsDetail, earningsToContext } from "./earnings";
 import { sendAlertDigest } from "./email";
 import { isAllowedModel, DEFAULT_MODEL } from "./models";
 import { gatewayConfigured, gatewayText } from "./gateway";
@@ -138,19 +139,23 @@ export class StockChatAgent extends Agent<Env> {
   async getWatchlist(url: URL) {
     const rows = this.sql<WatchItem>`SELECT symbol, asset_type, target_horizon, note, added_at, target_price FROM watchlist ORDER BY added_at DESC`;
     if (url.searchParams.get("analyze") !== "1") return json({ watchlist: rows });
+    const earnings = await getEarnings(this.env, rows.map((w) => w.symbol)).catch(() => ({}) as Record<string, never>);
     const items = await Promise.all(
       rows.map(async (w) => {
+        const e = earnings[w.symbol];
+        const earn = e?.available && e.next ? { earnings_next: e.next, earnings_estimate: e.isEstimate } : {};
         try {
           const a = await analyzeSymbol(w.symbol);
           return {
             ...w,
+            ...earn,
             price: a.quote.price,
             changePct: a.quote.changePct,
             stance: a.targets.stance,
             conviction: a.targets.conviction,
           };
         } catch {
-          return { ...w, error: true };
+          return { ...w, ...earn, error: true };
         }
       }),
     );
@@ -183,13 +188,14 @@ export class StockChatAgent extends Agent<Env> {
       // (which reuses them) is cheap. This gives the model the full PM picture.
       const wantMacro = macroConfigured(this.env);
       const wantAnalyst = analystsConfigured(this.env);
-      const [analysisRes, newsRes, scoreRes, convRes, macroRes, analystRes] = await Promise.allSettled([
+      const [analysisRes, newsRes, scoreRes, convRes, macroRes, analystRes, earnRes] = await Promise.allSettled([
         analyzeSymbol(sym),
         getSymbolNews(sym),
         getScorecard(sym),
         getConviction(sym),
         wantMacro ? getMacro(this.env) : Promise.resolve(null),
         wantAnalyst ? getAnalystView(this.env, sym) : Promise.resolve(null),
+        getEarningsDetail(this.env, sym),
       ]);
       if (analysisRes.status === "fulfilled") {
         dataBlock = analysisToContext(analysisRes.value);
@@ -204,6 +210,9 @@ export class StockChatAgent extends Agent<Env> {
       }
       if (analystRes.status === "fulfilled" && analystRes.value && analystRes.value.available) {
         dataBlock += `\n\n${analystToContext(analystRes.value)}`;
+      }
+      if (earnRes.status === "fulfilled" && earnRes.value.available) {
+        dataBlock += `\n\n${earningsToContext(earnRes.value)}`;
       }
       if (macroRes.status === "fulfilled" && macroRes.value && macroRes.value.available) {
         dataBlock += `\n\n${macroToContext(macroRes.value)}`;

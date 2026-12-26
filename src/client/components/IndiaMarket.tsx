@@ -73,9 +73,9 @@ export default function IndiaMarket({ onSelect }: { onSelect: (sym: string) => v
           <div className="card p-4 mb-6 flex items-center gap-3">
             <span className="text-2xl">🔍</span>
             <div>
-              <div className="text-sm font-semibold">Search any NSE stock</div>
+              <div className="text-sm font-semibold">Search any NSE or BSE stock</div>
               <div className="text-xs text-slate-400 mt-0.5">
-                Type <span className="text-slate-200 font-mono">RELIANCE</span>, <span className="font-mono text-slate-200">TCS</span>, <span className="font-mono text-slate-200">INFY</span>, <span className="font-mono text-slate-200">HDFCBANK</span> or any NSE ticker in the search bar above. Full conviction, technical analysis, news sentiment, and ORB day-trade setup will load in the right panel.
+                Type <span className="text-slate-200 font-mono">RELIANCE</span>, <span className="font-mono text-slate-200">TCS</span>, <span className="font-mono text-slate-200">INFY</span>, <span className="font-mono text-slate-200">HDFCBANK</span> or any NSE ticker in the search bar above — add <span className="font-mono text-slate-200">.BO</span> for BSE prices (e.g. <span className="font-mono text-slate-200">ITC.BO</span>). Full conviction, technical analysis, news sentiment, and ORB day-trade setup will load in the right panel.
               </div>
             </div>
           </div>

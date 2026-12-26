@@ -8,6 +8,7 @@ import { getSymbolNews, newsToContext } from "./news";
 import { getConviction, convictionToContext } from "./thesis";
 import { getMacro, macroConfigured, macroToContext } from "./macro";
 import { getAnalystView, analystsConfigured, analystToContext } from "./analysts";
+import { getEarningsDetail, earningsToContext } from "./earnings";
 import { withLiveData, SYSTEM_PROMPT } from "./personas";
 import { FALLBACK_MODEL } from "./models";
 import { gatewayConfigured, gatewayText } from "./gateway";
@@ -22,13 +23,14 @@ export async function buildDataBlock(symbol: string | null, env: Env): Promise<s
   }
   const wantMacro = macroConfigured(env);
   const wantAnalyst = analystsConfigured(env);
-  const [aRes, nRes, sRes, cRes, mRes, anRes] = await Promise.allSettled([
+  const [aRes, nRes, sRes, cRes, mRes, anRes, eRes] = await Promise.allSettled([
     analyzeSymbol(symbol),
     getSymbolNews(symbol),
     getScorecard(symbol),
     getConviction(symbol),
     wantMacro ? getMacro(env) : Promise.resolve(null),
     wantAnalyst ? getAnalystView(env, symbol) : Promise.resolve(null),
+    getEarningsDetail(env, symbol),
   ]);
   let block =
     aRes.status === "fulfilled"
@@ -37,6 +39,7 @@ export async function buildDataBlock(symbol: string | null, env: Env): Promise<s
   if (cRes.status === "fulfilled") block += `\n\n${convictionToContext(cRes.value)}`;
   if (sRes.status === "fulfilled" && sRes.value.covered) block += `\n\n${scorecardToContext(sRes.value)}`;
   if (anRes.status === "fulfilled" && anRes.value && anRes.value.available) block += `\n\n${analystToContext(anRes.value)}`;
+  if (eRes.status === "fulfilled" && eRes.value.available) block += `\n\n${earningsToContext(eRes.value)}`;
   if (nRes.status === "fulfilled" && nRes.value.articles.length) block += `\n\n${newsToContext(nRes.value)}`;
   if (mRes.status === "fulfilled" && mRes.value && mRes.value.available) block += `\n\n${macroToContext(mRes.value)}`;
   return block;

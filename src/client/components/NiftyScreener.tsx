@@ -40,22 +40,44 @@ function TopAccumulate({ rows, onSelect }: { rows: NiftyScreenerRow[]; onSelect:
   );
 }
 
+const INDEXES = {
+  nifty: { label: "Nifty 50", exchange: "NSE", count: 20 },
+  sensex: { label: "Sensex 30", exchange: "BSE", count: 30 },
+} as const;
+type IndexKey = keyof typeof INDEXES;
+
 export default function NiftyScreener({ onSelect }: { onSelect: (sym: string) => void }) {
+  const [index, setIndex] = useState<IndexKey>("nifty");
   const [rows, setRows] = useState<NiftyScreenerRow[] | null>(null);
   const [asOf, setAsOf] = useState("");
   const [error, setError] = useState("");
+  const meta = INDEXES[index];
 
   useEffect(() => {
-    api.indiaScreener()
-      .then(r => { setRows(r.rows); setAsOf(r.asOf); })
-      .catch(e => setError(String(e.message || e)));
-  }, []);
+    let live = true;
+    setRows(null);
+    setError("");
+    api.indiaScreener(index)
+      .then(r => { if (live) { setRows(r.rows); setAsOf(r.asOf); } })
+      .catch(e => { if (live) setError(String(e.message || e)); });
+    return () => { live = false; };
+  }, [index]);
 
   return (
     <div className="mt-6">
-      <div className="flex items-center justify-between mb-3">
-        <h2 className="text-base font-bold">Nifty 50 — Technical Screener</h2>
-        <span className="text-[10px] text-slate-500">technical analysis · no SEC data</span>
+      <div className="flex items-center justify-between mb-3 gap-2 flex-wrap">
+        <div className="flex items-center gap-3">
+          <h2 className="text-base font-bold">{meta.label} — Technical Screener</h2>
+          <div className="flex items-center gap-1 bg-white/5 rounded-lg p-0.5">
+            {(Object.keys(INDEXES) as IndexKey[]).map(k => (
+              <button key={k} onClick={() => setIndex(k)}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold transition ${index === k ? "bg-white/10 text-white" : "text-slate-400 hover:text-slate-200"}`}>
+                {INDEXES[k].label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <span className="text-[10px] text-slate-500">{meta.exchange} prices · technical analysis · no SEC data</span>
       </div>
 
       {error && <div className="card p-3 text-sm text-rose-400 mb-3">{error}</div>}
@@ -66,7 +88,7 @@ export default function NiftyScreener({ onSelect }: { onSelect: (sym: string) =>
             <div key={i} className="h-10 bg-white/5 rounded-lg animate-pulse" />
           ))}
           <p className="text-xs text-slate-500 text-center pt-1">
-            Computing technical signals for 20 Nifty 50 stocks… (cached after first load)
+            Computing technical signals for {meta.count} {meta.label} stocks… (cached after first load)
           </p>
         </div>
       )}
@@ -140,8 +162,8 @@ export default function NiftyScreener({ onSelect }: { onSelect: (sym: string) =>
           </div>
 
           <p className="text-[10px] text-slate-600 mt-2 leading-relaxed">
-            {rows.length} stocks · Technical analysis only (trend, RSI, MACD, entry/stop/target from Yahoo Finance).
-            Buffett scorecard not available for NSE-listed companies (requires SEC EDGAR). Click any row for full analysis.
+            {rows.length} {meta.label} stocks · {meta.exchange} prices · Technical analysis only (trend, RSI, MACD, entry/stop/target from Yahoo Finance).
+            Buffett scorecard not available for Indian-listed companies (requires SEC EDGAR). Click any row for full analysis.
             {asOf ? ` Updated ${new Date(asOf).toLocaleTimeString()}.` : ""} Educational only — not financial advice.
           </p>
         </>

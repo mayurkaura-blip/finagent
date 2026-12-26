@@ -7,9 +7,12 @@ import { getSymbolNews } from "./news";
 import { getScorecard, getScreener } from "./fundamentals";
 import { getCleanResult, getCleanScreener } from "./shariah";
 import { getDayTradeSetup, runTimeMachine } from "./daytrader";
-import { getIndiaIndices, getNifty50Movers, getNifty50Screener, indiaMarketStatus } from "./india";
+import { getIndiaIndices, getNifty50Movers, getIndiaScreener, indiaMarketStatus } from "./india";
 import { getFilingSummary } from "./filings";
 import { getConviction } from "./thesis";
+import { getEarnings, getEarningsDetail } from "./earnings";
+import { getMacro } from "./macro";
+import { getAnalystView } from "./analysts";
 import { CHAT_MODELS, isAllowedModel } from "./models";
 import { buildDataBlock, systemForData, runModelOnce } from "./grounding";
 import type { ChatMessage } from "./types";
@@ -103,8 +106,24 @@ export default {
         }
       }
       if (path === "/api/india-screener") {
-        try { return json(await getNifty50Screener()); }
+        const index = url.searchParams.get("index") === "sensex" ? "sensex" : "nifty";
+        try { return json(await getIndiaScreener(index)); }
         catch (e: any) { return json({ error: String(e?.message ?? e) }, 502); }
+      }
+      if (path === "/api/earnings") {
+        const sym = url.searchParams.get("symbol");
+        const list = (url.searchParams.get("symbols") || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 50);
+        if (!sym && !list.length) return json({ error: "symbol or symbols required" }, 400);
+        try { return json(sym ? await getEarningsDetail(env, sym) : { earnings: await getEarnings(env, list) }); }
+        catch (e: any) { return json({ error: String(e?.message ?? e) }, 502); }
+      }
+      if (path === "/api/macro") {
+        return json(await getMacro(env));
+      }
+      if (path === "/api/analyst") {
+        const sym = url.searchParams.get("symbol");
+        if (!sym) return json({ error: "symbol required" }, 400);
+        return json(await getAnalystView(env, sym));
       }
       if (path === "/api/india-indices") {
         try {

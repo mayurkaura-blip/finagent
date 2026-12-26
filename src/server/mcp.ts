@@ -16,6 +16,7 @@ import { getFilingSummary, filingsToContext } from "./filings";
 import { getCryptoFearGreed, searchSymbols } from "./market";
 import { getMacro, macroToContext } from "./macro";
 import { getAnalystView, analystToContext } from "./analysts";
+import { getEarningsDetail, earningsToContext } from "./earnings";
 import { getCleanResult, getCleanScreener } from "./shariah";
 import type { Env } from "./types";
 
@@ -162,6 +163,17 @@ const TOOLS: McpTool[] = [
     run: async (a, env) => {
       const v = await getAnalystView(env, String(a.symbol));
       return { text: analystToContext(v), data: v };
+    },
+  },
+  {
+    name: "get_earnings",
+    title: "Earnings calendar",
+    description:
+      "Next and last earnings report dates for a stock (flagging whether the next date is confirmed or estimated), plus consensus EPS and revenue estimates for the upcoming quarter. Covers US and Indian (NSE .NS / BSE .BO) equities.",
+    inputSchema: { type: "object", properties: { symbol: sym }, required: ["symbol"] },
+    run: async (a, env) => {
+      const e = await getEarningsDetail(env, String(a.symbol));
+      return { text: earningsToContext(e), data: e };
     },
   },
   {

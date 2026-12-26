@@ -1,6 +1,21 @@
 import { useState } from "react";
 import type { WatchRow } from "../lib/api";
-import { pct, changeColor, stanceColor, assetColor, fmt } from "../lib/format";
+import { pct, changeColor, stanceColor, assetColor, fmt, daysUntil } from "../lib/format";
+
+// Compact "earnings in N days" badge; highlighted inside a week.
+function EarningsBadge({ iso, estimate }: { iso: string; estimate?: boolean }) {
+  const d = daysUntil(iso);
+  if (d < 0 || d > 45) return null;
+  const date = new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return (
+    <span
+      className={`text-[10px] font-medium ${d <= 7 ? "text-amber-300" : "text-slate-500"}`}
+      title={`Earnings ${date}${estimate ? " (estimated)" : ""}`}
+    >
+      📅 {d <= 0 ? "today" : `${d}d`}
+    </span>
+  );
+}
 
 // Multi-asset watchlist rail with per-item price, stance, and a user-set price
 // target. When the price crosses a target, the daily monitor emails an alert.
@@ -56,6 +71,7 @@ export default function Watchlist({
                     <span className="flex items-center gap-1.5">
                       <span className="font-semibold text-sm">{w.symbol}</span>
                       <span className="w-1.5 h-1.5 rounded-full" style={{ background: assetColor[w.asset_type] ?? "#64748b" }} />
+                      {w.earnings_next && <EarningsBadge iso={w.earnings_next} estimate={w.earnings_estimate} />}
                     </span>
                     {w.stance && (
                       <span className="text-[10px] font-medium" style={{ color: stanceColor[w.stance] ?? "#94a3b8" }}>

@@ -28,10 +28,12 @@ Use `dist/finagent/wrangler.json`, NOT the source `wrangler.jsonc` — the Vite 
 - `shariah.ts` — Clean Picks compliance engine
 - `thesis.ts` — fund-manager conviction (4-pillar score)
 - `daytrader.ts` — ORB day-trade setup + Time Machine (ported from day-trader-skill)
-- `india.ts` — Indian market (Nifty 50 screener, IST-aware ORB)
+- `india.ts` — Indian market (Nifty 50 + Sensex 30 screeners, IST-aware ORB). Sensex list must be updated after each June/December BSE rebalance.
+- `earnings.ts` — earnings calendar (Yahoo cookie+crumb session; Finnhub fallback for US)
+- `macro.ts` / `analysts.ts` — FRED macro + Finnhub consensus; dormant until `FRED_API_KEY` / `FINNHUB_API_KEY` secrets are set
 - `market.ts` — keyless price data (Yahoo, Coinbase, CoinGecko)
 - `gateway.ts` — AI Gateway compat endpoint (non-streaming inference)
-- `mcp.ts` — remote MCP server at `/mcp` (10 tools)
+- `mcp.ts` — remote MCP server at `/mcp` (13 tools)
 
 ## Key client components (`src/client/`)
 - `App.tsx` — main cockpit, 4 tabs: Analyze | Value Picks | Clean Picks | India

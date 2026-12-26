@@ -224,6 +224,24 @@ export interface CleanScreenerRow {
   fcf: number | null; pe: number | null;
   marginOfSafety: number | null; qualityScore: number | null;
 }
+export interface EarningsInfo {
+  symbol: string; available: boolean; reason?: string;
+  next: string | null; isEstimate: boolean; last: string | null;
+  epsEstimate?: number | null; epsLow?: number | null; epsHigh?: number | null;
+  revenueEstimate?: number | null; revenueLow?: number | null; revenueHigh?: number | null;
+  currency?: string; source: string;
+}
+export interface AnalystView {
+  available: boolean; reason?: string; symbol: string; name?: string; industry?: string;
+  marketCap?: number | null; consensus?: string;
+  counts?: { strongBuy: number; buy: number; hold: number; sell: number; strongSell: number };
+  period?: string; asOf: string; source: string;
+}
+export interface MacroSnapshot {
+  available: boolean; reason?: string;
+  series: { id: string; label: string; value: number | null; date: string | null; unit: string }[];
+  regime?: string; asOf: string; source: string;
+}
 export interface SearchHit { symbol: string; name: string; assetType: string }
 export interface FearGreed { value: number; classification: string; asOf: string; market: string; source: string }
 export interface Conversation { id: string; title: string; created_at: number; updated_at: number }
@@ -234,6 +252,8 @@ export interface WatchRow {
   note: string;
   added_at: number;
   target_price?: number | null;
+  earnings_next?: string;
+  earnings_estimate?: boolean;
   price?: number;
   changePct?: number;
   stance?: string;
@@ -268,7 +288,11 @@ export const api = {
   cleanScreener: () => j<{ rows: CleanScreenerRow[]; asOf: string; source: string }>("/api/clean-screener"),
   filings: (symbol: string) => j<FilingsResult>(`/api/filings?symbol=${encodeURIComponent(symbol)}`),
   indiaIndices: () => j<IndiaMarketData>("/api/india-indices"),
-  indiaScreener: () => j<{ rows: NiftyScreenerRow[]; asOf: string }>("/api/india-screener"),
+  indiaScreener: (index: "nifty" | "sensex" = "nifty") =>
+    j<{ index: string; rows: NiftyScreenerRow[]; asOf: string }>(`/api/india-screener?index=${index}`),
+  earnings: (symbol: string) => j<EarningsInfo>(`/api/earnings?symbol=${encodeURIComponent(symbol)}`),
+  analyst: (symbol: string) => j<AnalystView>(`/api/analyst?symbol=${encodeURIComponent(symbol)}`),
+  macro: () => j<MacroSnapshot>("/api/macro"),
   daySetup: (symbol: string) => j<DayTradeSetup>(`/api/daysetup?symbol=${encodeURIComponent(symbol)}`),
   timeMachine: (symbol: string, entry: number, stop: number, target: number) =>
     j<TimeMachineResult>(`/api/timemachine?symbol=${encodeURIComponent(symbol)}&entry=${entry}&stop=${stop}&target=${target}`),

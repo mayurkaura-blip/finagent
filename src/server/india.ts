@@ -70,6 +70,24 @@ export const NIFTY50_UNIVERSE = [
   "BAJFINANCE.NS","HCLTECH.NS",  "ASIANPAINT.NS","POWERGRID.NS",
 ];
 
+// ---------------------------------------------------------------- BSE Sensex universe
+// All 30 BSE Sensex constituents, priced on BSE (.BO). Reflects the Dec 21, 2026
+// reconstitution (Shriram Finance in, Trent out). Reviewed each June/December.
+export const SENSEX30_UNIVERSE = [
+  "HDFCBANK.BO",  "ICICIBANK.BO", "RELIANCE.BO",  "BHARTIARTL.BO", "LT.BO",
+  "SBIN.BO",      "INFY.BO",      "AXISBANK.BO",  "KOTAKBANK.BO",  "M&M.BO",
+  "ITC.BO",       "BAJFINANCE.BO","ETERNAL.BO",   "TCS.BO",        "SUNPHARMA.BO",
+  "HINDUNILVR.BO","TITAN.BO",     "MARUTI.BO",    "NTPC.BO",       "HCLTECH.BO",
+  "ULTRACEMCO.BO","BEL.BO",       "ADANIPORTS.BO","TATASTEEL.BO",  "POWERGRID.BO",
+  "INDIGO.BO",    "TECHM.BO",     "ASIANPAINT.BO","SHRIRAMFIN.BO", "BAJAJFINSV.BO",
+];
+
+export type IndiaScreenerIndex = "nifty" | "sensex";
+const SCREENER_UNIVERSE: Record<IndiaScreenerIndex, string[]> = {
+  nifty: NIFTY50_UNIVERSE,
+  sensex: SENSEX30_UNIVERSE,
+};
+
 // ---------------------------------------------------------------- cache
 interface Entry<T> { v: T; exp: number }
 const cache = new Map<string, Entry<unknown>>();
@@ -151,7 +169,7 @@ export async function getNifty50Movers(): Promise<{ movers: NiftyMover[]; asOf: 
   });
 }
 
-// ---------------------------------------------------------------- Nifty 50 screener
+// ---------------------------------------------------------------- Nifty 50 / Sensex 30 screener
 // Full technical analysis for every stock in the universe — same kind of data
 // the US Value Picks table shows, but sourced from Yahoo Finance (no SEC required).
 // Fundamental (Buffett) scorecard is unavailable: Indian companies file with SEBI,
@@ -160,7 +178,7 @@ import { analyzeSymbol } from "./analyze";
 
 export interface NiftyScreenerRow {
   symbol: string;       // display (e.g. RELIANCE)
-  yahooSymbol: string;  // e.g. RELIANCE.NS
+  yahooSymbol: string;  // e.g. RELIANCE.NS / RELIANCE.BO
   name: string;
   price: number | null;
   changePct: number | null;
@@ -180,16 +198,22 @@ const STANCE_ORDER: Record<string, number> = {
   accumulate: 0, hold: 1, watch: 2, reduce: 3, avoid: 4
 };
 
-export async function getNifty50Screener(): Promise<{ rows: NiftyScreenerRow[]; asOf: string }> {
-  return cached("nifty50-screener", 10 * 60_000, async () => {
+export async function getIndiaScreener(
+  index: IndiaScreenerIndex = "nifty",
+): Promise<{ index: IndiaScreenerIndex; rows: NiftyScreenerRow[]; asOf: string }> {
+  return cached(`india-screener:${index}`, 10 * 60_000, async () => {
     const rows: NiftyScreenerRow[] = [];
-    // Sequential to stay under CPU + Yahoo rate limits
-    for (const yahooSym of NIFTY50_UNIVERSE) {
+    const universe = SCREENER_UNIVERSE[index];
+    // Small batches keep us under CPU + Yahoo rate limits while cutting load time.
+    for (let i = 0; i < universe.length; i += 4) {
+      await Promise.all(universe.slice(i, i + 4).map(analyzeRow));
+    }
+    async function analyzeRow(yahooSym: string) {
       try {
         const analysis = await analyzeSymbol(yahooSym);
         const { quote: q, technicals: t, targets: tg } = analysis;
         rows.push({
-          symbol: yahooSym.replace(".NS", ""),
+          symbol: yahooSym.replace(/\.(NS|BO)$/, ""),
           yahooSymbol: yahooSym,
           name: q.name,
           price: q.price,
@@ -207,8 +231,9 @@ export async function getNifty50Screener(): Promise<{ rows: NiftyScreenerRow[]; 
         });
       } catch { /* skip failures silently */ }
     }
-    rows.sort((a, b) => (STANCE_ORDER[a.stance] ?? 9) - (STANCE_ORDER[b.stance] ?? 9));
-    return { rows, asOf: new Date().toISOString() };
+    const pos = (r: NiftyScreenerRow) => universe.indexOf(r.yahooSymbol);
+    rows.sort((a, b) => (STANCE_ORDER[a.stance] ?? 9) - (STANCE_ORDER[b.stance] ?? 9) || pos(a) - pos(b));
+    return { index, rows, asOf: new Date().toISOString() };
   });
 }
 

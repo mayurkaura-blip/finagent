@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, streamChat, type Analysis, type ChatModel, type CleanResult, type CompareResult, type Conversation, type Conviction, type DayTradeSetup, type FearGreed, type NewsResult, type Scorecard, type WatchRow } from "./lib/api";
+import { api, streamChat, type Analysis, type AnalystView, type ChatModel, type CleanResult, type CompareResult, type Conversation, type Conviction, type DayTradeSetup, type EarningsInfo, type FearGreed, type MacroSnapshot, type NewsResult, type Scorecard, type WatchRow } from "./lib/api";
 import Gate from "./components/Gate";
 import SymbolSearch from "./components/SymbolSearch";
 import FearGreedGauge from "./components/FearGreedGauge";
@@ -13,6 +13,9 @@ import FilingsCard from "./components/FilingsCard";
 import DayTradeCard from "./components/DayTradeCard";
 import IndiaMarket from "./components/IndiaMarket";
 import AlertsFeed from "./components/AlertsFeed";
+import EarningsCard from "./components/EarningsCard";
+import AnalystCard from "./components/AnalystCard";
+import MacroCard from "./components/MacroCard";
 import ChatPanel from "./components/ChatPanel";
 import Sidebar from "./components/Sidebar";
 
@@ -38,6 +41,10 @@ export default function App() {
   const [daySetup, setDaySetup] = useState<DayTradeSetup | null>(null);
   const [daySetupLoading, setDaySetupLoading] = useState(false);
   const [fg, setFg] = useState<FearGreed | null>(null);
+  const [earnings, setEarnings] = useState<EarningsInfo | null>(null);
+  const [earningsLoading, setEarningsLoading] = useState(false);
+  const [analyst, setAnalyst] = useState<AnalystView | null>(null);
+  const [macro, setMacro] = useState<MacroSnapshot | null>(null);
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -69,6 +76,7 @@ export default function App() {
     if (!gated) return;
     api.fearGreed().then(setFg).catch(() => {});
     api.models().then((r) => setChatModels(r.models)).catch(() => {});
+    api.macro().then(setMacro).catch(() => {});
     refreshConversations();
     refreshWatch();
   }, [gated, refreshConversations, refreshWatch]);
@@ -106,6 +114,12 @@ export default function App() {
     setDaySetup(null);
     setDaySetupLoading(true);
     api.daySetup(sym).then(setDaySetup).catch(() => setDaySetup(null)).finally(() => setDaySetupLoading(false));
+    // Earnings calendar (stocks only) + Wall-Street consensus (needs FINNHUB_API_KEY).
+    setEarnings(null);
+    setEarningsLoading(true);
+    api.earnings(sym).then(setEarnings).catch(() => setEarnings(null)).finally(() => setEarningsLoading(false));
+    setAnalyst(null);
+    api.analyst(sym).then(setAnalyst).catch(() => setAnalyst(null));
     // Blended fund-manager conviction (fuses all lenses).
     setConviction(null);
     setConvictionLoading(true);
@@ -342,13 +356,17 @@ export default function App() {
                     </div>
                   )}
                   <ConvictionCard data={conviction} loading={convictionLoading} />
+                  <EarningsCard data={earnings} loading={earningsLoading} />
+                  <AnalystCard data={analyst} />
                   <DayTradeCard data={daySetup} loading={daySetupLoading} />
                   <AnalysisCard analysis={analysis} loading={analysisLoading} onWatch={addWatch} inWatchlist={inWatchlist} />
                   <BuffettCard data={fundamentals} loading={fundamentalsLoading} />
                   <FilingsCard symbol={symbol} />
                   <NewsFeed news={news} loading={newsLoading} symbol={symbol} />
+                  <MacroCard data={macro} />
                 </>
               ) : (
+                <>
                 <div className="card p-6 text-center fade-up">
                   <FearGreedGauge fg={fg} />
                   <h3 className="font-semibold mt-4 mb-1">Pick an asset to analyze</h3>
@@ -369,6 +387,8 @@ export default function App() {
                     ))}
                   </div>
                 </div>
+                <MacroCard data={macro} />
+                </>
               )}
             </section>
           </>
