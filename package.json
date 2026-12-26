@@ -10,7 +10,7 @@
     "cf-typegen": "wrangler types"
   },
   "dependencies": {
-    "agents": "^0.16.0",
+    "agents": "^0.37.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
