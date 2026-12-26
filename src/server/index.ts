@@ -13,6 +13,7 @@ import { getConviction } from "./thesis";
 import { getEarnings, getEarningsDetail } from "./earnings";
 import { getMacro } from "./macro";
 import { getAnalystView } from "./analysts";
+import { SECTOR_ENGINE } from "./sectors";
 import { CHAT_MODELS, isAllowedModel } from "./models";
 import { buildDataBlock, systemForData, runModelOnce } from "./grounding";
 import type { ChatMessage } from "./types";
@@ -204,8 +205,16 @@ export default {
         }
       }
 
+      // ---- sector & index valuation (shared engine instance) ----
+      if (path === "/api/sectors" || path.startsWith("/api/sectors/")) {
+        const engine = await getAgentByName(env.STOCK_AGENT, SECTOR_ENGINE);
+        return engine.fetch(request);
+      }
+
       // ---- stateful endpoints routed to the per-user agent DO ----
-      const uid = getUid(request) || "demo";
+      // Reserved instance names (e.g. the sector engine) can never be a user id.
+      const rawUid = getUid(request);
+      const uid = rawUid && !rawUid.startsWith("__") ? rawUid : "demo";
       const agent = await getAgentByName(env.STOCK_AGENT, uid);
       return agent.fetch(request);
     }

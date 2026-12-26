@@ -14,6 +14,8 @@ import { sendAlertDigest } from "./email";
 import { isAllowedModel, DEFAULT_MODEL } from "./models";
 import { gatewayConfigured, gatewayText } from "./gateway";
 import { withLiveData } from "./personas";
+import { SECTOR_ENGINE, analyzeAll, indexForSymbol, jobStatus, runStep, startRefresh, summarize, type SectorStore } from "./sectors";
+import { sectorContextFor } from "./sectorContext";
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), {
@@ -25,6 +27,17 @@ const json = (data: unknown, status = 200) =>
 // history and watchlists are physically isolated between users.
 export class StockChatAgent extends Agent<Env> {
   async onStart() {
+    // One named instance doubles as the shared sector-valuation engine (no user
+    // data lives there). Reusing this class avoids a Durable Object migration.
+    if (this.name === SECTOR_ENGINE) {
+      this.sql`CREATE TABLE IF NOT EXISTS sector_kv (k TEXT PRIMARY KEY, v TEXT, at INTEGER)`;
+      try {
+        await this.schedule("0 8 * * 2", "sectorStartRefresh"); // weekly, Tuesday 08:00 UTC
+      } catch {
+        /* scheduling best-effort */
+      }
+      return;
+    }
     this.sql`CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, title TEXT, created_at INTEGER, updated_at INTEGER)`;
     this.sql`CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, conversation_id TEXT, role TEXT, content TEXT, created_at INTEGER)`;
     this.sql`CREATE TABLE IF NOT EXISTS watchlist (symbol TEXT PRIMARY KEY, asset_type TEXT, target_horizon TEXT, note TEXT, added_at INTEGER)`;
@@ -47,6 +60,9 @@ export class StockChatAgent extends Agent<Env> {
     const path = url.pathname;
     const method = request.method;
     try {
+      if (this.name === SECTOR_ENGINE) {
+        return path.startsWith("/api/sectors") ? await this.handleSectors(path, method) : new Response("not found", { status: 404 });
+      }
       if (path === "/api/chat" && method === "POST") return await this.handleChat(request);
       if (path === "/api/conversations" && method === "GET") return this.listConversations();
       if (path === "/api/conversations" && method === "POST") return await this.createConversation(request);
@@ -71,6 +87,50 @@ export class StockChatAgent extends Agent<Env> {
     } catch (e: any) {
       return json({ error: String(e?.message ?? e) }, 500);
     }
+  }
+
+  // ----------------------------------------------------------- sector engine
+  private sectorStore(): SectorStore {
+    return {
+      get: (k) => this.sql<{ v: string }>`SELECT v FROM sector_kv WHERE k = ${k}`[0]?.v ?? null,
+      set: (k, v) => {
+        this.sql`INSERT OR REPLACE INTO sector_kv (k, v, at) VALUES (${k}, ${v}, ${Date.now()})`;
+      },
+    };
+  }
+
+  private async kickSectorRefresh(): Promise<void> {
+    if (startRefresh(this.sectorStore())) await this.schedule(1, "sectorStep");
+  }
+
+  async sectorStartRefresh(): Promise<void> {
+    await this.kickSectorRefresh();
+  }
+
+  // One bounded slice of the refresh job; re-schedules itself until done.
+  async sectorStep(): Promise<void> {
+    if (await runStep(this.sectorStore())) await this.schedule(2, "sectorStep");
+  }
+
+  private async handleSectors(path: string, method: string): Promise<Response> {
+    const store = this.sectorStore();
+    if (path === "/api/sectors/refresh" && method === "POST") {
+      await this.kickSectorRefresh();
+      return json({ ok: true, ...jobStatus(store) });
+    }
+    const all = await analyzeAll(store, this.env);
+    const job = jobStatus(store);
+    if (!all) {
+      if (!job.running) await this.kickSectorRefresh();
+      return json({ status: "building", ...jobStatus(store), rows: [] }, path === "/api/sectors" ? 200 : 202);
+    }
+    if (path === "/api/sectors") {
+      const rows = [...all.values()].map(summarize).sort((a, b) => (a.priceToValue ?? 9) - (b.priceToValue ?? 9));
+      return json({ status: job.running ? "refreshing" : "ready", ...job, rows, asOf: new Date().toISOString() });
+    }
+    const id = decodeURIComponent(path.split("/").pop() ?? "").toUpperCase();
+    const a = all.get(id) ?? all.get(indexForSymbol(id)?.id ?? "");
+    return a ? json(a) : json({ error: `unknown index ${id}` }, 404);
   }
 
   // ----------------------------------------------------------- conversations
@@ -188,7 +248,7 @@ export class StockChatAgent extends Agent<Env> {
       // (which reuses them) is cheap. This gives the model the full PM picture.
       const wantMacro = macroConfigured(this.env);
       const wantAnalyst = analystsConfigured(this.env);
-      const [analysisRes, newsRes, scoreRes, convRes, macroRes, analystRes, earnRes] = await Promise.allSettled([
+      const [analysisRes, newsRes, scoreRes, convRes, macroRes, analystRes, earnRes, sectorRes] = await Promise.allSettled([
         analyzeSymbol(sym),
         getSymbolNews(sym),
         getScorecard(sym),
@@ -196,6 +256,7 @@ export class StockChatAgent extends Agent<Env> {
         wantMacro ? getMacro(this.env) : Promise.resolve(null),
         wantAnalyst ? getAnalystView(this.env, sym) : Promise.resolve(null),
         getEarningsDetail(this.env, sym),
+        sectorContextFor(this.env, sym),
       ]);
       if (analysisRes.status === "fulfilled") {
         dataBlock = analysisToContext(analysisRes.value);
@@ -213,6 +274,9 @@ export class StockChatAgent extends Agent<Env> {
       }
       if (earnRes.status === "fulfilled" && earnRes.value.available) {
         dataBlock += `\n\n${earningsToContext(earnRes.value)}`;
+      }
+      if (sectorRes.status === "fulfilled" && sectorRes.value) {
+        dataBlock += `\n\n${sectorRes.value}`;
       }
       if (macroRes.status === "fulfilled" && macroRes.value && macroRes.value.available) {
         dataBlock += `\n\n${macroToContext(macroRes.value)}`;

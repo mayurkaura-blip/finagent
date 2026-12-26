@@ -29,11 +29,12 @@ Use `dist/finagent/wrangler.json`, NOT the source `wrangler.jsonc` — the Vite 
 - `thesis.ts` — fund-manager conviction (4-pillar score)
 - `daytrader.ts` — ORB day-trade setup + Time Machine (ported from day-trader-skill)
 - `india.ts` — Indian market (Nifty 50 + Sensex 30 screeners, IST-aware ORB). Sensex list must be updated after each June/December BSE rebalance.
+- `sectors.ts` — sector & index valuation engine (S&P 500, Dow, 11 SPDR sectors): SSGA holdings + SEC XBRL frames + Yahoo prices → 10-yr P/E history, earnings growth, normalized earnings, 3 fair-value methods, price-to-value verdict. Runs in a dedicated `StockChatAgent` instance named `__sector_engine__` (table `sector_kv`, weekly cron + chained `sectorStep` schedules) — deliberately NOT a new DO class, so deploys stay rollback-safe. `sectorContext.ts` = access helper; `xlsx.ts` = dependency-free xlsx reader.
 - `earnings.ts` — earnings calendar (Yahoo cookie+crumb session; Finnhub fallback for US)
 - `macro.ts` / `analysts.ts` — FRED macro + Finnhub consensus; dormant until `FRED_API_KEY` / `FINNHUB_API_KEY` secrets are set
 - `market.ts` — keyless price data (Yahoo, Coinbase, CoinGecko)
 - `gateway.ts` — AI Gateway compat endpoint (non-streaming inference)
-- `mcp.ts` — remote MCP server at `/mcp` (13 tools)
+- `mcp.ts` — remote MCP server at `/mcp` (14 tools)
 
 ## Key client components (`src/client/`)
 - `App.tsx` — main cockpit, 4 tabs: Analyze | Value Picks | Clean Picks | India
@@ -45,6 +46,10 @@ Use `dist/finagent/wrangler.json`, NOT the source `wrangler.jsonc` — the Vite 
 - `IndiaMarket.tsx` — India indices + Nifty 50 screener
 - `ValuePicks.tsx` — US value stock screener
 - `Watchlist.tsx` — watchlist with target price alerts
+
+## Rollback
+- Git tag `pre-sector-analysis` = last version before the Sectors tab (live version `57011c8c`).
+- Roll back live: `npx wrangler rollback <version-id>` (list with `npx wrangler deployments list`). Avoid new DO classes/migrations — they block rollback.
 
 ## Important constraints
 - DO NOT use streaming model calls through the Worker — the stream never closes. Use `runModelText()` (non-streaming) in `agent.ts`; the answer is emitted via `textToChunkedStream()`, which terminates cleanly.

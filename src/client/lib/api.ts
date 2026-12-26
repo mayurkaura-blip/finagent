@@ -242,6 +242,36 @@ export interface MacroSnapshot {
   series: { id: string; label: string; value: number | null; date: string | null; unit: string }[];
   regime?: string; asOf: string; source: string;
 }
+// Sector & index valuation
+export type VerdictKey = "deep-value" | "undervalued" | "fair" | "overvalued" | "very-overvalued" | "unknown";
+export interface EtfInfo { symbol: string; name: string; price: number | null; expenseRatio: number | null; aum: number | null; dollarVolume: number | null; recommended: boolean }
+export interface SectorSummary {
+  id: string; name: string; kind: "broad" | "sector"; etf: string; etfPrice: number | null; expenseRatio: number | null;
+  pe: number | null; medianPE: number | null; priceToValue: number | null; centsPerDollar: number | null; discount: number | null;
+  verdict: string; verdictKey: VerdictKey; grade: string; trendGrowth: number | null; confidence: string; buyZone: boolean; flags: number;
+}
+export interface SectorList { status: "building" | "refreshing" | "ready"; running: boolean; progress: number; total: number; rows: SectorSummary[]; asOf?: string }
+export interface SectorAnalysis {
+  id: string; name: string; kind: "broad" | "sector"; blurb: string;
+  etf: EtfInfo; alternatives: EtfInfo[]; constituents: number; coverage: number; holdingsAsOf: string;
+  current: { marketCap: number; earningsTTM: number; pe: number; earningsYield: number } | null;
+  history: { year: number; pe: number | null; earnings: number | null; growth: number | null; earningsIndex: number | null; coverage: number; y10: number | null }[];
+  stats: {
+    medianPE: number | null; avgPE: number | null; minPE: number | null; maxPE: number | null; pePercentile: number | null; peYears: number;
+    cagr10: number | null; trendGrowth: number | null; trendR2: number | null; lastYoY: number | null; ttmGrowth: number | null;
+  };
+  fairEarnings: { ttm: number; trend: number | null; normalized: number; vsTrend: number | null; rule: string } | null;
+  methods: { key: string; label: string; value: number; impliedPE: number; detail: string }[];
+  fairValue: { low: number; mid: number; high: number; fairPE: number } | null;
+  priceToValue: number | null; discount: number | null; centsPerDollar: number | null; etfFairPrice: number | null;
+  verdict: string; verdictKey: VerdictKey; buyZone: boolean;
+  reasons: string[]; flags: { level: "warn" | "info"; text: string }[];
+  quality: { grade: string; score: number; roe: number | null; roeAvg: number | null; netMargin: number | null; cashConversion: number | null; checks: { label: string; status: "pass" | "partial" | "fail"; detail: string }[] };
+  rates: { treasury10y: number; erp: number; discountRate: number; live: boolean };
+  confidence: "high" | "medium" | "low";
+  dataAsOf: { fundamentalsThrough: number; prices: string; refreshedAt: string };
+  disclaimer: string;
+}
 export interface SearchHit { symbol: string; name: string; assetType: string }
 export interface FearGreed { value: number; classification: string; asOf: string; market: string; source: string }
 export interface Conversation { id: string; title: string; created_at: number; updated_at: number }
@@ -293,6 +323,8 @@ export const api = {
   earnings: (symbol: string) => j<EarningsInfo>(`/api/earnings?symbol=${encodeURIComponent(symbol)}`),
   analyst: (symbol: string) => j<AnalystView>(`/api/analyst?symbol=${encodeURIComponent(symbol)}`),
   macro: () => j<MacroSnapshot>("/api/macro"),
+  sectors: () => j<SectorList>("/api/sectors"),
+  sector: (id: string) => j<SectorAnalysis>(`/api/sectors/${encodeURIComponent(id)}`),
   daySetup: (symbol: string) => j<DayTradeSetup>(`/api/daysetup?symbol=${encodeURIComponent(symbol)}`),
   timeMachine: (symbol: string, entry: number, stop: number, target: number) =>
     j<TimeMachineResult>(`/api/timemachine?symbol=${encodeURIComponent(symbol)}&entry=${entry}&stop=${stop}&target=${target}`),

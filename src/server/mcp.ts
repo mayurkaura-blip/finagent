@@ -17,6 +17,8 @@ import { getCryptoFearGreed, searchSymbols } from "./market";
 import { getMacro, macroToContext } from "./macro";
 import { getAnalystView, analystToContext } from "./analysts";
 import { getEarningsDetail, earningsToContext } from "./earnings";
+import { getSectorAnalysis } from "./sectorContext";
+import { INDEXES, sectorToContext } from "./sectors";
 import { getCleanResult, getCleanScreener } from "./shariah";
 import type { Env } from "./types";
 
@@ -174,6 +176,24 @@ const TOOLS: McpTool[] = [
     run: async (a, env) => {
       const e = await getEarningsDetail(env, String(a.symbol));
       return { text: earningsToContext(e), data: e };
+    },
+  },
+  {
+    name: "get_sector_valuation",
+    title: "Sector / index valuation",
+    description:
+      "Buffett-style valuation of a whole index or US sector: 10-yr P/E history (median & range), earnings growth, normalized 'fair' earnings, fair value from three methods (historical multiple, owner-earnings DCF, rate-adjusted multiple), price-to-value ('cents per dollar'), an undervalued / fair / overvalued verdict with reasons, quality grade, and the cheapest liquid ETF. Covers the S&P 500, the Dow, and the 11 sectors.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        index: { type: "string", description: `ETF ticker or name — one of: ${INDEXES.map((d) => `${d.name} (${d.etf})`).join(", ")}.` },
+      },
+      required: ["index"],
+    },
+    run: async (a, env) => {
+      const s = await getSectorAnalysis(env, String(a.index));
+      if (!s) return { text: `No valuation available for "${a.index}" (unknown index, or the engine is still building its first dataset — try again in a few minutes).`, data: null };
+      return { text: sectorToContext(s), data: s };
     },
   },
   {

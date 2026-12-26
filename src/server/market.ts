@@ -166,7 +166,7 @@ export function resolveSymbol(raw: string): Resolved {
 }
 
 // ---------------------------------------------------------------- Yahoo
-async function yahooFetch(path: string): Promise<any> {
+export async function yahooFetch(path: string): Promise<any> {
   const hosts = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"];
   let lastErr: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {

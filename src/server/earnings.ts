@@ -55,7 +55,7 @@ async function yahooSession(force = false): Promise<{ cookie: string; crumb: str
   return session;
 }
 
-async function yahooAuthed(path: string): Promise<any> {
+export async function yahooAuthed(path: string): Promise<any> {
   for (const force of [false, true]) {
     const s = await yahooSession(force);
     const sep = path.includes("?") ? "&" : "?";
