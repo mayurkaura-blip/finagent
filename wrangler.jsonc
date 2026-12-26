@@ -1,6 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "finagent",
+  "account_id": "30b97f743cebd7c69d863c28a16489f5",
   "main": "src/server/index.ts",
   "compatibility_date": "2025-06-01",
   "compatibility_flags": ["nodejs_compat"],

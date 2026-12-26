@@ -1,0 +1,56 @@
+# FinAgent — multi-asset AI investment analyst
+
+## Live URLs
+- https://finagent.mayurdemo.xyz (custom domain)
+- https://finagent.workermayurdev.workers.dev (workers.dev)
+
+## Stack
+- Runtime: Cloudflare Workers + Durable Objects (Agents SDK)
+- Frontend: React 19 + Vite + Tailwind 4 (`src/client/`)
+- Backend: TypeScript Workers (`src/server/`)
+- LLM: Kimi K2.6 via AI Gateway dynamic route (`dynamic/mydefaultroute`); Llama 3.3 70B fallback
+- Data: SEC EDGAR (fundamentals), Yahoo Finance (prices/intraday), Coinbase/CoinGecko (crypto), Alternative.me (Fear & Greed index)
+- Auth: Cloudflare Turnstile (gate) + cookie-based uid (per-user DO isolation)
+
+## Build & deploy
+Run from the project root (this directory):
+```
+npm install
+npm run build          # runs: vite build
+npx wrangler deploy -c dist/finagent/wrangler.json
+```
+Use `dist/finagent/wrangler.json`, NOT the source `wrangler.jsonc` — the Vite Cloudflare plugin generates the final deploy config in `dist/`.
+
+## Key server modules (`src/server/`)
+- `agent.ts` — StockChatAgent Durable Object (chat, watchlist, alerts, monitoring)
+- `analyze.ts` — deterministic technical analysis engine
+- `fundamentals.ts` — SEC EDGAR Buffett scorecard (sector-aware)
+- `shariah.ts` — Clean Picks compliance engine
+- `thesis.ts` — fund-manager conviction (4-pillar score)
+- `daytrader.ts` — ORB day-trade setup + Time Machine (ported from day-trader-skill)
+- `india.ts` — Indian market (Nifty 50 screener, IST-aware ORB)
+- `market.ts` — keyless price data (Yahoo, Coinbase, CoinGecko)
+- `gateway.ts` — AI Gateway compat endpoint (non-streaming inference)
+- `mcp.ts` — remote MCP server at `/mcp` (10 tools)
+
+## Key client components (`src/client/`)
+- `App.tsx` — main cockpit, 4 tabs: Analyze | Value Picks | Clean Picks | India
+- `ConvictionCard.tsx` — fund-manager rating gauge
+- `AnalysisCard.tsx` — technical targets
+- `BuffettCard.tsx` — value scorecard with checklist
+- `DayTradeCard.tsx` — ORB setup + Time Machine
+- `CleanPicks.tsx` — compliance screener
+- `IndiaMarket.tsx` — India indices + Nifty 50 screener
+- `ValuePicks.tsx` — US value stock screener
+- `Watchlist.tsx` — watchlist with target price alerts
+
+## Important constraints
+- DO NOT use streaming model calls through the Worker — the stream never closes. Use `runModelText()` (non-streaming) in `agent.ts`; the answer is emitted via `textToChunkedStream()`, which terminates cleanly.
+- Buffett scorecard (`fundamentals.ts`) = US SEC filers only. Indian/crypto/ETF symbols return `covered: false` gracefully.
+- Chat model default = `dynamic/mydefaultroute` via AI Gateway compat. Fallback = `env.AI.run` with Llama 3.3 70B.
+- Per-user isolation: each user gets their own StockChatAgent DO instance (addressed by uid cookie). Never share state across users.
+- A disclaimer must appear on all recommendations: educational only, not financial advice.
+
+## Cloudflare
+- Account ID: 30b97f743cebd7c69d863c28a16489f5
+- Zone (mayurdemo.xyz): 3b89b24dcbc9bb0230513d16ecf640e7
