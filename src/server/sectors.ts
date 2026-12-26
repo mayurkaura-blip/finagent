@@ -261,19 +261,24 @@ async function priceHistory(ticker: string): Promise<PriceHist> {
 }
 
 // ---------------------------------------------------------------- live inputs
-interface Quote { price: number; cap: number | null; eps: number | null; er: number | null; aum: number | null; dollarVol: number | null; name: string }
-let quoteCache: { at: number; map: Map<string, Quote> } | null = null;
+// Quotes are fetched by the caller (the Worker or a user agent) and passed in,
+// because the engine instance's own Yahoo access can be rate-limited after its
+// bulk price-history refresh. The last good set is persisted as a fallback.
+export interface Quote { price: number; cap: number | null; eps: number | null; er: number | null; aum: number | null; dollarVol: number | null; name: string }
+export type Quotes = Record<string, Quote>;
+let quoteCache: { at: number; key: string; quotes: Quotes } | null = null;
 
-async function liveQuotes(tickers: string[]): Promise<Map<string, Quote>> {
-  if (quoteCache && Date.now() - quoteCache.at < 15 * 60_000 && tickers.every((t) => quoteCache!.map.has(t))) return quoteCache.map;
-  const map = new Map<string, Quote>();
+export async function fetchQuotes(tickers: string[]): Promise<Quotes> {
+  const key = tickers.length + ":" + tickers.slice(0, 5).join(",");
+  if (quoteCache && quoteCache.key === key && Date.now() - quoteCache.at < 15 * 60_000) return quoteCache.quotes;
+  const out: Quotes = {};
   const fields = "regularMarketPrice,marketCap,epsTrailingTwelveMonths,netExpenseRatio,netAssets,averageDailyVolume3Month,shortName,longName";
   for (let i = 0; i < tickers.length; i += 50) {
     const batch = tickers.slice(i, i + 50);
     const j = await yahooAuthed(`/v7/finance/quote?symbols=${encodeURIComponent(batch.join(","))}&fields=${fields}`);
     for (const q of j?.quoteResponse?.result ?? []) {
       if (!q.regularMarketPrice) continue;
-      map.set(q.symbol, {
+      out[q.symbol] = {
         price: q.regularMarketPrice,
         cap: q.marketCap ?? null,
         eps: q.epsTrailingTwelveMonths ?? null,
@@ -281,11 +286,30 @@ async function liveQuotes(tickers: string[]): Promise<Map<string, Quote>> {
         aum: q.netAssets ?? null,
         dollarVol: q.averageDailyVolume3Month ? q.averageDailyVolume3Month * q.regularMarketPrice : null,
         name: q.longName || q.shortName || q.symbol,
-      });
+      };
     }
   }
-  quoteCache = { at: Date.now(), map };
-  return map;
+  if (Object.keys(out).length < tickers.length * 0.8) throw new Error("yahoo: incomplete quote set");
+  quoteCache = { at: Date.now(), key, quotes: out };
+  return out;
+}
+
+// Every ticker the engine needs live quotes for (constituents + ETFs).
+export function quoteUniverse(store: SectorStore): string[] {
+  return [...new Set([...universeTickers(store), ...INDEXES.flatMap((d) => [d.etf, ...d.alts])])];
+}
+
+// Provided quotes → engine fetch → last persisted snapshot.
+async function resolveQuotes(store: SectorStore, provided: Quotes | null): Promise<{ quotes: Quotes; at: number }> {
+  let quotes = provided && Object.keys(provided).length ? provided : null;
+  if (!quotes) quotes = await fetchQuotes(quoteUniverse(store)).catch(() => null);
+  if (quotes) {
+    setJson(store, "quotes", { at: Date.now(), quotes });
+    return { quotes, at: Date.now() };
+  }
+  const snap = getJson<{ at: number; quotes: Quotes }>(store, "quotes");
+  if (!snap) throw new Error("live prices are temporarily unavailable (Yahoo rate limit) — please retry in a minute");
+  return snap;
 }
 
 // 10-yr Treasury: latest daily value + each year's closing value (FRED).
@@ -486,14 +510,14 @@ export interface SectorSummary {
 // ---------------------------------------------------------------- compute
 let computed: { key: string; at: number; byId: Map<string, SectorAnalysis> } | null = null;
 
-export async function analyzeAll(store: SectorStore, env: Env): Promise<Map<string, SectorAnalysis> | null> {
+export async function analyzeAll(store: SectorStore, env: Env, provided: Quotes | null = null): Promise<Map<string, SectorAnalysis> | null> {
   const meta = getJson<Meta>(store, "meta");
   if (!meta) return null;
   if (computed && computed.key === String(meta.refreshedAt) && Date.now() - computed.at < 15 * 60_000) return computed.byId;
 
   const years = yearsFor(meta.lastYear);
-  const etfs = INDEXES.flatMap((d) => [d.etf, ...d.alts]);
-  const [quotes, rates] = await Promise.all([liveQuotes([...new Set([...universeTickers(store), ...etfs])]), treasuryYields(env)]);
+  const [{ quotes: q, at: pricesAt }, rates] = await Promise.all([resolveQuotes(store, provided), treasuryYields(env)]);
+  const quotes = new Map(Object.entries(q));
   const companies = buildCompanies(store, quotes, years);
   const ciks = getJson<Record<string, number>>(store, "ciks") ?? {};
   const nonFcf = new Set<number>();
@@ -503,7 +527,7 @@ export async function analyzeAll(store: SectorStore, env: Env): Promise<Map<stri
   for (const def of INDEXES) {
     const h = getJson<Holdings>(store, `h:${def.id}`);
     if (!h) continue;
-    byId.set(def.id, analyzeIndex(def, h, companies, ciks, quotes, rates, years, meta, nonFcf));
+    byId.set(def.id, analyzeIndex(def, h, companies, ciks, quotes, rates, years, meta, nonFcf, pricesAt));
   }
   computed = { key: String(meta.refreshedAt), at: Date.now(), byId };
   return byId;
@@ -519,6 +543,7 @@ function analyzeIndex(
   years: number[],
   meta: Meta,
   nonFcf: Set<number>,
+  pricesAt: number,
 ): SectorAnalysis {
   const last = meta.lastYear;
   // Constituents (share classes merged) with their index weight.
@@ -733,6 +758,7 @@ function analyzeIndex(
   const roePrior = mean(roeBy.slice(-10, -3).filter((x): x is number => x != null));
   if (roeRecent != null && roePrior != null && roePrior > 0 && roeRecent < roePrior * 0.75) flags.push({ level: "warn", text: `Returns on equity are deteriorating (${pct(roeRecent)} lately vs ${pct(roePrior)} before).` });
   if (fairValue && fairValue.high / fairValue.low > 1.6) flags.push({ level: "info", text: "The three valuation methods disagree widely — treat the fair value as a broad range." });
+  if (!rates.live) flags.push({ level: "warn", text: `Live 10-yr Treasury yield unavailable — using a ${pct(DEFAULT_Y10)} default and skipping the rate-adjusted method, so this valuation is less reliable.` });
   if (def.id === "DIA") flags.push({ level: "info", text: "The Dow is price-weighted; this values its 30 companies as a combined (market-cap) business." });
   if (def.id === "XLC") flags.push({ level: "info", text: "Sector created in 2018; earlier years are reconstructed from today's members." });
   if (ffo) flags.push({ level: "info", text: "REITs are valued on FFO (net income + depreciation), the industry's standard earnings measure." });
@@ -795,7 +821,7 @@ function analyzeIndex(
     quality: { grade, score: round(score, 2)!, roe: round(roeBy[roeBy.length - 1], 4), roeAvg: round(roeAvg, 4), netMargin: round(marginAvg, 4), cashConversion: round(cashConversion, 3), checks },
     rates: { treasury10y: rates.now, erp: ERP, discountRate, live: rates.live },
     confidence,
-    dataAsOf: { fundamentalsThrough: last, prices: new Date().toISOString(), refreshedAt: new Date(meta.refreshedAt).toISOString() },
+    dataAsOf: { fundamentalsThrough: last, prices: new Date(pricesAt).toISOString(), refreshedAt: new Date(meta.refreshedAt).toISOString() },
     disclaimer: DISCLAIMER,
   };
 }

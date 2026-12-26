@@ -14,6 +14,7 @@ import { getEarnings, getEarningsDetail } from "./earnings";
 import { getMacro } from "./macro";
 import { getAnalystView } from "./analysts";
 import { SECTOR_ENGINE } from "./sectors";
+import { engineRequest } from "./sectorContext";
 import { CHAT_MODELS, isAllowedModel } from "./models";
 import { buildDataBlock, systemForData, runModelOnce } from "./grounding";
 import type { ChatMessage } from "./types";
@@ -207,8 +208,12 @@ export default {
 
       // ---- sector & index valuation (shared engine instance) ----
       if (path === "/api/sectors" || path.startsWith("/api/sectors/")) {
-        const engine = await getAgentByName(env.STOCK_AGENT, SECTOR_ENGINE);
-        return engine.fetch(request);
+        if (request.method === "GET" && path !== "/api/sectors/universe") return engineRequest(env, path);
+        if (request.method === "POST" && path === "/api/sectors/refresh") {
+          const engine = await getAgentByName(env.STOCK_AGENT, SECTOR_ENGINE);
+          return engine.fetch(new Request(request.url, { method: "POST" })); // no client-supplied body reaches the engine
+        }
+        return json({ error: "not found" }, 404);
       }
 
       // ---- stateful endpoints routed to the per-user agent DO ----

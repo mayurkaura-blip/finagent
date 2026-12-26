@@ -40,9 +40,11 @@ const DAY = 86_400_000;
 
 // ---------------------------------------------------------------- Yahoo session
 let session: { cookie: string; crumb: string; exp: number } | null = null;
+let sessionBlockedUntil = 0; // after a failed handshake (e.g. 429), back off instead of hammering Yahoo
 
 async function yahooSession(force = false): Promise<{ cookie: string; crumb: string }> {
   if (!force && session && session.exp > Date.now()) return session;
+  if (Date.now() < sessionBlockedUntil) throw new Error("yahoo: session backoff");
   const r = await fetch("https://fc.yahoo.com/", { headers: { "User-Agent": UA }, redirect: "manual" });
   const cookie = r.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
   if (!cookie) throw new Error("yahoo: no session cookie");
@@ -50,7 +52,10 @@ async function yahooSession(force = false): Promise<{ cookie: string; crumb: str
     headers: { "User-Agent": UA, Cookie: cookie },
   });
   const crumb = (await cr.text()).trim();
-  if (!cr.ok || !crumb || crumb.includes("<")) throw new Error(`yahoo: crumb ${cr.status}`);
+  if (!cr.ok || !crumb || crumb.includes("<")) {
+    sessionBlockedUntil = Date.now() + 60_000;
+    throw new Error(`yahoo: crumb ${cr.status}`);
+  }
   session = { cookie, crumb, exp: Date.now() + TTL };
   return session;
 }

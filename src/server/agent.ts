@@ -14,7 +14,7 @@ import { sendAlertDigest } from "./email";
 import { isAllowedModel, DEFAULT_MODEL } from "./models";
 import { gatewayConfigured, gatewayText } from "./gateway";
 import { withLiveData } from "./personas";
-import { SECTOR_ENGINE, analyzeAll, indexForSymbol, jobStatus, runStep, startRefresh, summarize, type SectorStore } from "./sectors";
+import { SECTOR_ENGINE, analyzeAll, indexForSymbol, jobStatus, quoteUniverse, runStep, startRefresh, summarize, type Quotes, type SectorStore } from "./sectors";
 import { sectorContextFor } from "./sectorContext";
 
 const json = (data: unknown, status = 200) =>
@@ -61,7 +61,7 @@ export class StockChatAgent extends Agent<Env> {
     const method = request.method;
     try {
       if (this.name === SECTOR_ENGINE) {
-        return path.startsWith("/api/sectors") ? await this.handleSectors(path, method) : new Response("not found", { status: 404 });
+        return path.startsWith("/api/sectors") ? await this.handleSectors(request, path, method) : new Response("not found", { status: 404 });
       }
       if (path === "/api/chat" && method === "POST") return await this.handleChat(request);
       if (path === "/api/conversations" && method === "GET") return this.listConversations();
@@ -112,13 +112,21 @@ export class StockChatAgent extends Agent<Env> {
     if (await runStep(this.sectorStore())) await this.schedule(2, "sectorStep");
   }
 
-  private async handleSectors(path: string, method: string): Promise<Response> {
+  private async handleSectors(request: Request, path: string, method: string): Promise<Response> {
     const store = this.sectorStore();
     if (path === "/api/sectors/refresh" && method === "POST") {
+      // Manual refreshes are rate-limited: the data only changes weekly and a
+      // refresh makes ~600 upstream requests.
+      const meta = store.get("meta");
+      const last = meta ? (JSON.parse(meta) as { refreshedAt: number }).refreshedAt : 0;
+      if (Date.now() - last < 6 * 3600_000) return json({ ok: false, reason: "refreshed recently", ...jobStatus(store) }, 429);
       await this.kickSectorRefresh();
       return json({ ok: true, ...jobStatus(store) });
     }
-    const all = await analyzeAll(store, this.env);
+    if (path === "/api/sectors/universe") return json({ tickers: quoteUniverse(store) });
+    // Callers may POST live quotes they fetched themselves (see sectorContext.ts).
+    const body = method === "POST" ? ((await request.json().catch(() => ({}))) as { quotes?: Quotes }) : {};
+    const all = await analyzeAll(store, this.env, body.quotes ?? null);
     const job = jobStatus(store);
     if (!all) {
       if (!job.running) await this.kickSectorRefresh();
