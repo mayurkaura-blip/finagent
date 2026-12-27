@@ -20,13 +20,14 @@
 import { yahooFetch } from "./market";
 import { yahooAuthed } from "./earnings";
 import { readXlsx } from "./xlsx";
+import { INDIA_INDEXES, NSE_SWITCH, fetchDay, fetchNseLatest, fetchNseYearEnd } from "./nse";
 import { DISCLAIMER } from "./types";
 import type { Env } from "./types";
 
 export const SECTOR_ENGINE = "__sector_engine__";
 
 const SEC_UA = "FinAgent research (mayurkaura@cloudflare.com)";
-const ERP = 0.045; // equity risk premium over the 10-yr Treasury (long-run implied ERP ≈ 4–5%)
+export const ERP = 0.045; // equity risk premium over the 10-yr Treasury (long-run implied ERP ≈ 4–5%)
 const G_TERMINAL = 0.03; // long-run nominal growth after year 10
 const G_CAP = 0.10; // cap on the growth rate fed into the DCF
 const DEFAULT_Y10 = 0.045;
@@ -74,11 +75,11 @@ export interface SectorStore {
   get(key: string): string | null;
   set(key: string, value: string): void;
 }
-const getJson = <T>(s: SectorStore, k: string): T | null => {
+export const getJson = <T>(s: SectorStore, k: string): T | null => {
   const v = s.get(k);
   return v ? (JSON.parse(v) as T) : null;
 };
-const setJson = (s: SectorStore, k: string, v: unknown) => s.set(k, JSON.stringify(v));
+export const setJson = (s: SectorStore, k: string, v: unknown) => s.set(k, JSON.stringify(v));
 
 interface Holdings { asOf: string; rows: [string, number][] }
 interface PriceHist { ye: Record<string, number>; splits: [number, number][]; at: number }
@@ -94,6 +95,9 @@ type Task =
   | { t: "ciks" }
   | { t: "frame"; c: string; y: number }
   | { t: "prices"; tickers: string[] }
+  | { t: "nse"; y: number }
+  | { t: "nseLatest" }
+  | { t: "nseSwitch" }
   | { t: "finish" };
 
 // ---------------------------------------------------------------- SEC concepts
@@ -133,7 +137,7 @@ export function startRefresh(store: SectorStore): boolean {
   return true;
 }
 
-const COST: Record<Task["t"], number> = { holdings: 14, ciks: 2, frame: 2, prices: 10, finish: 0 };
+const COST: Record<Task["t"], number> = { holdings: 14, ciks: 2, frame: 2, prices: 10, nse: 4, nseLatest: 4, nseSwitch: 2, finish: 0 };
 
 // Run one bounded slice of the job (keeps each invocation well under subrequest
 // and CPU limits). Returns true while more work remains.
@@ -189,6 +193,11 @@ async function runTask(store: SectorStore, job: Job, task: Task): Promise<void> 
       return !p || Date.now() - p.at > 25 * 86_400_000 || p.ye[last] == null;
     });
     for (let i = 0; i < stale.length; i += 25) job.tasks.push({ t: "prices", tickers: stale.slice(i, i + 25) });
+    // India: NSE's official index P/E history (year-ends are immutable once stored).
+    const thisYear = new Date().getUTCFullYear();
+    for (let y = 2014; y < thisYear; y++) if (y >= thisYear - 1 || !store.get(`nse:${y}`)) job.tasks.push({ t: "nse", y });
+    if (!store.get("nse:switch")) job.tasks.push({ t: "nseSwitch" });
+    job.tasks.push({ t: "nseLatest" });
     job.tasks.push({ t: "finish" });
   } else if (task.t === "frame") {
     const def = CONCEPTS.find((x) => x.c === task.c)!;
@@ -212,6 +221,15 @@ async function runTask(store: SectorStore, job: Job, task: Task): Promise<void> 
         }
       }),
     );
+  } else if (task.t === "nse") {
+    const day = await fetchNseYearEnd(task.y);
+    if (day) setJson(store, `nse:${task.y}`, day);
+  } else if (task.t === "nseSwitch") {
+    const [pre, post] = await Promise.all([fetchDay(NSE_SWITCH.pre), fetchDay(NSE_SWITCH.post)]);
+    if (pre && post) setJson(store, "nse:switch", { pre, post });
+  } else if (task.t === "nseLatest") {
+    const day = await fetchNseLatest();
+    if (day) setJson(store, "nse:latest", day);
   } else if (task.t === "finish") {
     const h = getJson<Holdings>(store, "h:SPY");
     setJson(store, "meta", { refreshedAt: Date.now(), lastYear: last, holdingsAsOf: h?.asOf ?? "", errors: job.errors.slice(0, 20) } satisfies Meta);
@@ -296,11 +314,15 @@ export async function fetchQuotes(tickers: string[]): Promise<Quotes> {
 
 // Every ticker the engine needs live quotes for (constituents + ETFs).
 export function quoteUniverse(store: SectorStore): string[] {
-  return [...new Set([...universeTickers(store), ...INDEXES.flatMap((d) => [d.etf, ...d.alts])])];
+  return [...new Set([
+    ...universeTickers(store),
+    ...INDEXES.flatMap((d) => [d.etf, ...d.alts]),
+    ...INDIA_INDEXES.flatMap((d) => (d.etf ? [d.etf.symbol] : [])),
+  ])];
 }
 
 // Provided quotes → engine fetch → last persisted snapshot.
-async function resolveQuotes(store: SectorStore, provided: Quotes | null): Promise<{ quotes: Quotes; at: number }> {
+export async function resolveQuotes(store: SectorStore, provided: Quotes | null): Promise<{ quotes: Quotes; at: number }> {
   let quotes = provided && Object.keys(provided).length ? provided : null;
   if (!quotes) quotes = await fetchQuotes(quoteUniverse(store)).catch(() => null);
   if (quotes) {
@@ -312,12 +334,15 @@ async function resolveQuotes(store: SectorStore, provided: Quotes | null): Promi
   return snap;
 }
 
-// 10-yr Treasury: latest daily value + each year's closing value (FRED).
-let ratesCache: { at: number; now: number; byYear: Record<number, number>; live: boolean } | null = null;
-async function treasuryYields(env: Env): Promise<{ now: number; byYear: Record<number, number>; live: boolean }> {
-  if (ratesCache && Date.now() - ratesCache.at < 6 * 3600_000) return ratesCache;
-  if (!env.FRED_API_KEY) return { now: DEFAULT_Y10, byYear: {}, live: false };
-  const base = `https://api.stlouisfed.org/fred/series/observations?series_id=DGS10&api_key=${env.FRED_API_KEY}&file_type=json`;
+// 10-yr government bond yield (FRED): latest value + each year's closing value.
+// US uses the daily Treasury series; other countries use OECD monthly series.
+export interface Yields { now: number; byYear: Record<number, number>; live: boolean }
+const yieldCache = new Map<string, Yields & { at: number }>();
+export async function bondYields(env: Env, series = "DGS10", fallback = DEFAULT_Y10): Promise<Yields> {
+  const hit = yieldCache.get(series);
+  if (hit && Date.now() - hit.at < 6 * 3600_000) return hit;
+  if (!env.FRED_API_KEY) return { now: fallback, byYear: {}, live: false };
+  const base = `https://api.stlouisfed.org/fred/series/observations?series_id=${series}&api_key=${env.FRED_API_KEY}&file_type=json`;
   try {
     const [latest, annual] = await Promise.all([
       fetch(`${base}&sort_order=desc&limit=10`).then((r) => r.json() as Promise<any>),
@@ -326,12 +351,15 @@ async function treasuryYields(env: Env): Promise<{ now: number; byYear: Record<n
     const now = Number((latest.observations ?? []).find((o: any) => o.value !== ".")?.value) / 100;
     const byYear: Record<number, number> = {};
     for (const o of annual.observations ?? []) if (o.value !== ".") byYear[Number(o.date.slice(0, 4))] = Number(o.value) / 100;
-    ratesCache = { at: Date.now(), now: isFinite(now) && now > 0 ? now : DEFAULT_Y10, byYear, live: true };
-    return ratesCache;
+    if (!isFinite(now) || now <= 0) throw new Error("no yield");
+    const v = { at: Date.now(), now, byYear, live: true };
+    yieldCache.set(series, v);
+    return v;
   } catch {
-    return { now: DEFAULT_Y10, byYear: {}, live: false };
+    return { now: fallback, byYear: {}, live: false };
   }
 }
+const treasuryYields = (env: Env) => bondYields(env);
 
 // ---------------------------------------------------------------- per-company panel
 interface Company {
@@ -433,20 +461,22 @@ function contiguousProducts(f: number[]): number[] {
 }
 
 // ---------------------------------------------------------------- statistics helpers
-const median = (xs: number[]) => {
+export const rankText = (p: number, n: number) =>
+  p <= 0 ? `below every one of the last ${n} year-ends` : p >= 1 ? `above every one of the last ${n} year-ends` : `higher than ${Math.round(p * 100)}% of the last ${n} year-ends`;
+export const median = (xs: number[]) => {
   if (!xs.length) return null;
   const s = [...xs].sort((a, b) => a - b);
   const m = Math.floor(s.length / 2);
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
-const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
-const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
-const round = (x: number | null | undefined, dp = 2) => (x == null || !isFinite(x) ? null : Math.round(x * 10 ** dp) / 10 ** dp);
-const pct = (x: number | null | undefined, dp = 1) => (x == null ? "n/a" : `${(x * 100).toFixed(dp)}%`);
+export const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+export const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
+export const round = (x: number | null | undefined, dp = 2) => (x == null || !isFinite(x) ? null : Math.round(x * 10 ** dp) / 10 ** dp);
+export const pct = (x: number | null | undefined, dp = 1) => (x == null ? "n/a" : `${(x * 100).toFixed(dp)}%`);
 
 // Theil–Sen line: median of pairwise slopes. Robust to a single boom or bust
 // year (e.g. a commodity trough), which would drag an ordinary least-squares fit.
-function robustTrend(pts: [number, number][]): { a: number; b: number; r2: number } | null {
+export function robustTrend(pts: [number, number][]): { a: number; b: number; r2: number } | null {
   if (pts.length < 5) return null;
   const slopes: number[] = [];
   for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) slopes.push((pts[j][1] - pts[i][1]) / (pts[j][0] - pts[i][0]));
@@ -468,6 +498,12 @@ export type VerdictKey = "deep-value" | "undervalued" | "fair" | "overvalued" | 
 export interface SectorAnalysis {
   id: string;
   name: string;
+  country?: string; // ISO code (US, IN, …)
+  currency?: string;
+  unit?: "aggregate" | "index"; // aggregate $ values (bottom-up) or index points (top-down)
+  method?: string; // short description of the data method
+  indexLevel?: number | null;
+  fairIndexLevel?: number | null;
   kind: "broad" | "sector";
   blurb: string;
   etf: EtfInfo;
@@ -502,7 +538,7 @@ export interface SectorAnalysis {
 }
 
 export interface SectorSummary {
-  id: string; name: string; kind: "broad" | "sector"; etf: string; etfPrice: number | null; expenseRatio: number | null;
+  id: string; name: string; kind: "broad" | "sector"; country?: string; etf: string; etfPrice: number | null; expenseRatio: number | null;
   pe: number | null; medianPE: number | null; priceToValue: number | null; centsPerDollar: number | null; discount: number | null;
   verdict: string; verdictKey: VerdictKey; grade: string; trendGrowth: number | null; confidence: string; buyZone: boolean; flags: number;
 }
@@ -773,7 +809,7 @@ function analyzeIndex(
   }
   if (current && medianPE) {
     reasons.push(
-      `P/E is ${current.pe.toFixed(1)} vs a 10-yr median of ${medianPE.toFixed(1)}${pePercentile != null ? ` — higher than ${Math.round(pePercentile * 100)}% of the last ${peHist.length} year-ends` : ""}.`,
+      `P/E is ${current.pe.toFixed(1)} vs a 10-yr median of ${medianPE.toFixed(1)}${pePercentile != null ? ` — ${rankText(pePercentile, peHist.length)}` : ""}.`,
     );
   }
   if (trendGrowth != null) {
@@ -789,7 +825,8 @@ function analyzeIndex(
   const confidence: SectorAnalysis["confidence"] =
     covNow < 0.6 || peYears < 6 || methods.length < 2 ? "low" :
     covNow >= 0.8 && peYears >= 9 && (!fairValue || fairValue.high / fairValue.low <= 1.6) ? "high" : "medium";
-  const buyZone = priceToValue != null && priceToValue <= 0.9 && grade !== "D" && !flags.some((f) => f.level === "warn") && confidence !== "low";
+  // Buy zone demands a margin of safety the methods broadly agree on (high ÷ low ≤ 2).
+  const buyZone = priceToValue != null && priceToValue <= 0.9 && grade !== "D" && !flags.some((f) => f.level === "warn") && confidence !== "low" && (!fairValue || fairValue.high / fairValue.low <= 2);
 
   const etfInfo = (s: string, recommended: boolean): EtfInfo => {
     const q = quotes.get(s);
@@ -799,6 +836,7 @@ function analyzeIndex(
 
   return {
     id: def.id, name: def.name, kind: def.kind, blurb: def.blurb,
+    country: "US", currency: "USD", unit: "aggregate", method: "Bottom-up: SEC filings of every member (12 yrs)",
     etf, alternatives: def.alts.map((s) => etfInfo(s, false)),
     constituents: weightByCik.size,
     coverage: round(covNow, 2) ?? 0,
@@ -828,7 +866,7 @@ function analyzeIndex(
 
 export function summarize(a: SectorAnalysis): SectorSummary {
   return {
-    id: a.id, name: a.name, kind: a.kind, etf: a.etf.symbol, etfPrice: a.etf.price, expenseRatio: a.etf.expenseRatio,
+    id: a.id, name: a.name, kind: a.kind, country: a.country ?? "US", etf: a.etf.symbol, etfPrice: a.etf.price, expenseRatio: a.etf.expenseRatio,
     pe: a.current?.pe ?? null, medianPE: a.stats.medianPE, priceToValue: a.priceToValue, centsPerDollar: a.centsPerDollar, discount: a.discount,
     verdict: a.verdict, verdictKey: a.verdictKey, grade: a.quality.grade, trendGrowth: a.stats.trendGrowth, confidence: a.confidence,
     buyZone: a.buyZone, flags: a.flags.filter((f) => f.level === "warn").length,

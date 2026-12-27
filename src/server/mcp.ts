@@ -19,6 +19,7 @@ import { getAnalystView, analystToContext } from "./analysts";
 import { getEarningsDetail, earningsToContext } from "./earnings";
 import { getSectorAnalysis } from "./sectorContext";
 import { INDEXES, sectorToContext } from "./sectors";
+import { INDIA_INDEXES } from "./nse";
 import { getCleanResult, getCleanScreener } from "./shariah";
 import type { Env } from "./types";
 
@@ -182,11 +183,11 @@ const TOOLS: McpTool[] = [
     name: "get_sector_valuation",
     title: "Sector / index valuation",
     description:
-      "Buffett-style valuation of a whole index or US sector: 10-yr P/E history (median & range), earnings growth, normalized 'fair' earnings, fair value from three methods (historical multiple, owner-earnings DCF, rate-adjusted multiple), price-to-value ('cents per dollar'), an undervalued / fair / overvalued verdict with reasons, quality grade, and the cheapest liquid ETF. Covers the S&P 500, the Dow, and the 11 sectors.",
+      "Buffett-style valuation of a whole index or US sector: 10-yr P/E history (median & range), earnings growth, normalized 'fair' earnings, fair value from three methods (historical multiple, owner-earnings DCF, rate-adjusted multiple), price-to-value ('cents per dollar'), an undervalued / fair / overvalued verdict with reasons, quality grade, and the cheapest liquid ETF. Covers the S&P 500, the Dow and the 11 US sectors (SEC bottom-up), plus India's Nifty indices and sectors (NSE official P/E history).",
     inputSchema: {
       type: "object",
       properties: {
-        index: { type: "string", description: `ETF ticker or name — one of: ${INDEXES.map((d) => `${d.name} (${d.etf})`).join(", ")}.` },
+        index: { type: "string", description: `ETF ticker or name — US: ${INDEXES.map((d) => `${d.name} (${d.etf})`).join(", ")}; India: ${INDIA_INDEXES.map((d) => d.name).join(", ")}.` },
       },
       required: ["index"],
     },

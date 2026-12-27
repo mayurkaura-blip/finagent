@@ -246,13 +246,21 @@ export interface MacroSnapshot {
 export type VerdictKey = "deep-value" | "undervalued" | "fair" | "overvalued" | "very-overvalued" | "unknown";
 export interface EtfInfo { symbol: string; name: string; price: number | null; expenseRatio: number | null; aum: number | null; dollarVolume: number | null; recommended: boolean }
 export interface SectorSummary {
-  id: string; name: string; kind: "broad" | "sector"; etf: string; etfPrice: number | null; expenseRatio: number | null;
+  id: string; name: string; kind: "broad" | "sector"; country?: string; etf: string; etfPrice: number | null; expenseRatio: number | null;
   pe: number | null; medianPE: number | null; priceToValue: number | null; centsPerDollar: number | null; discount: number | null;
   verdict: string; verdictKey: VerdictKey; grade: string; trendGrowth: number | null; confidence: string; buyZone: boolean; flags: number;
 }
 export interface SectorList { status: "building" | "refreshing" | "ready"; running: boolean; progress: number; total: number; rows: SectorSummary[]; asOf?: string }
+export interface CountryRef { code: string; name: string; flag: string; currency: string; source: string; status: "live" | "soon"; headline: string }
+export interface CountryCard {
+  code: string; name: string; flag: string; currency: string; source: string; status: "ready" | "building" | "soon";
+  headline: SectorSummary | null; headlineLevel: number | null; fairLevel: number | null; y10: number | null;
+  count: number; cheapest: SectorSummary | null; buyZone: number;
+}
+export interface MarketList { country: CountryRef; status: "building" | "refreshing" | "ready" | "soon"; running?: boolean; progress?: number; total?: number; rows: SectorSummary[] }
 export interface SectorAnalysis {
   id: string; name: string; kind: "broad" | "sector"; blurb: string;
+  country?: string; currency?: string; unit?: "aggregate" | "index"; method?: string; indexLevel?: number | null; fairIndexLevel?: number | null;
   etf: EtfInfo; alternatives: EtfInfo[]; constituents: number; coverage: number; holdingsAsOf: string;
   current: { marketCap: number; earningsTTM: number; pe: number; earningsYield: number } | null;
   history: { year: number; pe: number | null; earnings: number | null; growth: number | null; earningsIndex: number | null; coverage: number; y10: number | null }[];
@@ -324,6 +332,9 @@ export const api = {
   analyst: (symbol: string) => j<AnalystView>(`/api/analyst?symbol=${encodeURIComponent(symbol)}`),
   macro: () => j<MacroSnapshot>("/api/macro"),
   sectors: () => j<SectorList>("/api/sectors"),
+  markets: () => j<{ countries: CountryCard[]; running: boolean; progress: number; total: number }>("/api/markets"),
+  market: (code: string) => j<MarketList>(`/api/markets/${encodeURIComponent(code)}`),
+  marketIndex: (code: string, id: string) => j<SectorAnalysis>(`/api/markets/${encodeURIComponent(code)}/${encodeURIComponent(id)}`),
   sector: (id: string) => j<SectorAnalysis>(`/api/sectors/${encodeURIComponent(id)}`),
   daySetup: (symbol: string) => j<DayTradeSetup>(`/api/daysetup?symbol=${encodeURIComponent(symbol)}`),
   timeMachine: (symbol: string, entry: number, stop: number, target: number) =>

@@ -14,7 +14,8 @@ import { sendAlertDigest } from "./email";
 import { isAllowedModel, DEFAULT_MODEL } from "./models";
 import { gatewayConfigured, gatewayText } from "./gateway";
 import { withLiveData } from "./personas";
-import { SECTOR_ENGINE, analyzeAll, indexForSymbol, jobStatus, quoteUniverse, runStep, startRefresh, summarize, type Quotes, type SectorStore } from "./sectors";
+import { SECTOR_ENGINE, analyzeAll, indexForSymbol, jobStatus, quoteUniverse, resolveQuotes, runStep, startRefresh, summarize, type Quotes, type SectorAnalysis, type SectorStore, type SectorSummary } from "./sectors";
+import { COUNTRIES, analyzeIndia, indiaDataReady } from "./world";
 import { sectorContextFor } from "./sectorContext";
 
 const json = (data: unknown, status = 200) =>
@@ -61,7 +62,9 @@ export class StockChatAgent extends Agent<Env> {
     const method = request.method;
     try {
       if (this.name === SECTOR_ENGINE) {
-        return path.startsWith("/api/sectors") ? await this.handleSectors(request, path, method) : new Response("not found", { status: 404 });
+        return path.startsWith("/api/sectors") || path.startsWith("/api/markets")
+          ? await this.handleSectors(request, path, method)
+          : new Response("not found", { status: 404 });
       }
       if (path === "/api/chat" && method === "POST") return await this.handleChat(request);
       if (path === "/api/conversations" && method === "GET") return this.listConversations();
@@ -126,6 +129,7 @@ export class StockChatAgent extends Agent<Env> {
     if (path === "/api/sectors/universe") return json({ tickers: quoteUniverse(store) });
     // Callers may POST live quotes they fetched themselves (see sectorContext.ts).
     const body = method === "POST" ? ((await request.json().catch(() => ({}))) as { quotes?: Quotes }) : {};
+    if (path.startsWith("/api/markets")) return this.handleMarkets(store, path, body.quotes ?? null);
     const all = await analyzeAll(store, this.env, body.quotes ?? null);
     const job = jobStatus(store);
     if (!all) {
@@ -139,6 +143,58 @@ export class StockChatAgent extends Agent<Env> {
     const id = decodeURIComponent(path.split("/").pop() ?? "").toUpperCase();
     const a = all.get(id) ?? all.get(indexForSymbol(id)?.id ?? "");
     return a ? json(a) : json({ error: `unknown index ${id}` }, 404);
+  }
+
+  // World → country → index drill-down. US = bottom-up SEC engine; India = NSE
+  // official P/E history; other countries are listed as coming soon.
+  private async handleMarkets(store: SectorStore, path: string, provided: Quotes | null): Promise<Response> {
+    const parts = path.split("/").filter(Boolean).slice(2).map((p) => decodeURIComponent(p).toUpperCase()); // [code?, id?]
+    const { quotes } = await resolveQuotes(store, provided).catch(() => ({ quotes: {} as Quotes }));
+    const [us, india] = await Promise.all([
+      analyzeAll(store, this.env, quotes).catch(() => null),
+      analyzeIndia(store, this.env, new Map(Object.entries(quotes))).catch(() => null),
+    ]);
+    // Build missing data in the background — at most once every 6 hours, so a
+    // persistently unreachable source can't trigger refresh loops.
+    if ((!us || !indiaDataReady(store)) && !jobStatus(store).running) {
+      const tried = Number(store.get("markets:kicked") ?? 0);
+      if (!us || Date.now() - tried > 6 * 3600_000) {
+        store.set("markets:kicked", String(Date.now()));
+        await this.kickSectorRefresh();
+      }
+    }
+    const byCountry: Record<string, Map<string, SectorAnalysis> | null> = { US: us, IN: india };
+    const job = jobStatus(store);
+    const rank = (rows: SectorSummary[]) => rows.sort((a, b) => (a.priceToValue ?? 9) - (b.priceToValue ?? 9));
+
+    if (!parts.length) {
+      const countries = COUNTRIES.map((c) => {
+        const all = byCountry[c.code];
+        const rows = all ? rank([...all.values()].map(summarize)) : [];
+        const head = all?.get(c.headline);
+        return {
+          code: c.code, name: c.name, flag: c.flag, currency: c.currency, source: c.source,
+          status: c.status === "soon" ? "soon" : all && rows.length ? "ready" : "building",
+          headline: head ? summarize(head) : null,
+          headlineLevel: head?.indexLevel ?? null, fairLevel: head?.fairIndexLevel ?? null,
+          y10: head?.rates.treasury10y ?? null,
+          count: rows.length,
+          cheapest: rows.find((r) => r.id !== c.headline) ?? null,
+          buyZone: rows.filter((r) => r.buyZone).length,
+        };
+      });
+      return json({ countries, running: job.running, progress: job.progress, total: job.total, asOf: new Date().toISOString() });
+    }
+    const country = COUNTRIES.find((c) => c.code === parts[0]);
+    if (!country) return json({ error: `unknown country ${parts[0]}` }, 404);
+    const all = byCountry[country.code];
+    if (parts.length === 1) {
+      if (country.status === "soon") return json({ country, status: "soon", rows: [] });
+      if (!all) return json({ country, status: "building", ...job, rows: [] });
+      return json({ country, status: job.running ? "refreshing" : "ready", ...job, rows: rank([...all.values()].map(summarize)) });
+    }
+    const a = all?.get(parts[1]) ?? (country.code === "US" ? all?.get(indexForSymbol(parts[1])?.id ?? "") : undefined);
+    return a ? json(a) : json({ error: `unknown index ${parts[1]}` }, all ? 404 : 202);
   }
 
   // ----------------------------------------------------------- conversations

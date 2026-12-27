@@ -16,7 +16,7 @@ import AlertsFeed from "./components/AlertsFeed";
 import EarningsCard from "./components/EarningsCard";
 import AnalystCard from "./components/AnalystCard";
 import MacroCard from "./components/MacroCard";
-import SectorsView from "./components/SectorsView";
+import MarketView from "./components/MarketView";
 import ChatPanel from "./components/ChatPanel";
 import Sidebar from "./components/Sidebar";
 
@@ -253,7 +253,7 @@ export default function App() {
             onClick={() => setView("sectors")}
             className={`px-3 py-1.5 rounded-md text-xs font-semibold transition ${view === "sectors" ? "bg-white/10 text-white" : "text-slate-400 hover:text-slate-200"}`}
           >
-            📊 Sectors
+            🌍 Indexes
           </button>
           <button
             onClick={() => setView("clean")}
@@ -301,7 +301,7 @@ export default function App() {
             <ValuePicks onSelect={selectSymbol} />
           </main>
         ) : view === "sectors" ? (
-          <SectorsView />
+          <MarketView />
         ) : view === "clean" ? (
           <main className="flex-1 min-w-0 overflow-y-auto">
             <CleanPicks onSelect={selectSymbol} />

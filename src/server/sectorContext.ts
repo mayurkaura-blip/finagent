@@ -3,6 +3,7 @@
 
 import { getAgentByName } from "agents";
 import { INDEXES, SECTOR_ENGINE, fetchQuotes, indexForSymbol, sectorToContext, type IndexDef, type SectorAnalysis } from "./sectors";
+import { INDIA_INDEXES, type IndiaIndexDef } from "./nse";
 import type { Env } from "./types";
 
 // Accepts an ETF ticker (VOO, XLK, VGT…), the index id, or a name ("technology", "S&P 500").
@@ -37,16 +38,27 @@ export async function engineRequest(env: Env, path: string): Promise<Response> {
   );
 }
 
+// India: NSE ETF ticker (NIFTYBEES.NS), index id (NIFTY50) or name ("Nifty Bank").
+export function resolveIndiaIndex(query: string): IndiaIndexDef | null {
+  const q = query.trim().toLowerCase();
+  return (
+    INDIA_INDEXES.find((d) => d.id.toLowerCase() === q.replace(/\s+/g, "") || d.etf?.symbol.toLowerCase() === q || d.etf?.symbol.toLowerCase() === `${q}.ns`) ??
+    INDIA_INDEXES.find((d) => [d.name, ...d.aliases].some((n) => n.toLowerCase() === q)) ??
+    (/^(nifty|nifty ?50|nifty fifty)$/.test(q) ? INDIA_INDEXES[0] : null)
+  );
+}
+
 export async function getSectorAnalysis(env: Env, query: string): Promise<SectorAnalysis | null> {
   const def = resolveIndex(query);
-  if (!def) return null;
-  const r = await engineRequest(env, `/api/sectors/${def.id}`);
+  const india = def ? null : resolveIndiaIndex(query);
+  if (!def && !india) return null;
+  const r = await engineRequest(env, def ? `/api/sectors/${def.id}` : `/api/markets/IN/${india!.id}`);
   return r.status === 200 ? ((await r.json()) as SectorAnalysis) : null;
 }
 
 // Chat grounding: only fires for symbols that are one of our index ETFs.
 export async function sectorContextFor(env: Env, symbol: string): Promise<string | null> {
-  if (!indexForSymbol(symbol)) return null;
+  if (!indexForSymbol(symbol) && !resolveIndiaIndex(symbol)) return null;
   const a = await getSectorAnalysis(env, symbol).catch(() => null);
   return a ? sectorToContext(a) : null;
 }

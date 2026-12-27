@@ -30,6 +30,7 @@ Use `dist/finagent/wrangler.json`, NOT the source `wrangler.jsonc` — the Vite 
 - `daytrader.ts` — ORB day-trade setup + Time Machine (ported from day-trader-skill)
 - `india.ts` — Indian market (Nifty 50 + Sensex 30 screeners, IST-aware ORB). Sensex list must be updated after each June/December BSE rebalance.
 - `sectors.ts` — sector & index valuation engine (S&P 500, Dow, 11 SPDR sectors): SSGA holdings + SEC XBRL frames + Yahoo prices → 10-yr P/E history, earnings growth, normalized earnings, 3 fair-value methods, price-to-value verdict. Runs in a dedicated `StockChatAgent` instance named `__sector_engine__` (table `sector_kv`, weekly cron + chained `sectorStep` schedules) — deliberately NOT a new DO class, so deploys stay rollback-safe. `sectorContext.ts` = access helper; `xlsx.ts` = dependency-free xlsx reader.
+- `world.ts` / `nse.ts` — Indexes tab: country catalogue + India top-down valuation from NSE's public daily archive (`nsearchives.nseindia.com/content/indices/ind_close_all_DDMMYYYY.csv`: official P/E, P/B, yield for every Nifty index since 2014). Pre-2021 P/E is spliced onto NSE's consolidated basis (changeover 30→31 Mar 2021). Routes: `/api/markets`, `/api/markets/:country`, `/api/markets/:country/:id` (served by the sector engine instance).
 - `earnings.ts` — earnings calendar (Yahoo cookie+crumb session; Finnhub fallback for US)
 - `macro.ts` / `analysts.ts` — FRED macro + Finnhub consensus; dormant until `FRED_API_KEY` / `FINNHUB_API_KEY` secrets are set
 - `market.ts` — keyless price data (Yahoo, Coinbase, CoinGecko)
@@ -49,6 +50,7 @@ Use `dist/finagent/wrangler.json`, NOT the source `wrangler.jsonc` — the Vite 
 
 ## Rollback
 - Git tag `pre-sector-analysis` = last version before the Sectors tab (live version `57011c8c`).
+- Git tag `pre-index-analysis` = last version before the Indexes tab (live version `194293bd`).
 - Roll back live: `npx wrangler rollback <version-id>` (list with `npx wrangler deployments list`). Avoid new DO classes/migrations — they block rollback.
 
 ## Important constraints
