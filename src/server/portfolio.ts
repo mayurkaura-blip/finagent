@@ -167,10 +167,13 @@ const seriesCache = new Map<string, { at: number; s: Series | null }>();
 
 async function monthly(symbol: string): Promise<Series | null> {
   const hit = seriesCache.get(symbol);
-  if (hit && Date.now() - hit.at < 12 * 3600_000) return hit.s;
+  // Good data is reused for 12h; failures (often a transient Yahoo 429) only for 10 minutes.
+  if (hit && Date.now() - hit.at < (hit.s ? 12 * 3600_000 : 10 * 60_000)) return hit.s;
   let s: Series | null = null;
   try {
-    const j = await yahooFetch(`/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1mo&range=max&events=div,split`);
+    // Explicit window from 2000: with range=max Yahoo silently downgrades long histories (e.g. KO, AAPL) to quarterly bars.
+    const path = `/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1mo&period1=946684800&period2=${Math.floor(Date.now() / 1000)}&events=div,split`;
+    const j = await yahooFetch(path).catch(() => yahooAuthed(path)); // cookie+crumb route when the anonymous one is throttled
     const r = j?.chart?.result?.[0];
     const ts: number[] = r?.timestamp ?? [];
     const adj: (number | null)[] = r?.indicators?.adjclose?.[0]?.adjclose ?? r?.indicators?.quote?.[0]?.close ?? [];
@@ -474,6 +477,7 @@ export async function analyzePortfolio(
     if (sp) insights.push({ level: "info", text: `Since ${backtest.start}: ${pct(backtest.cagr, 1)}/yr vs ${pct(sp.cagr, 1)}/yr for the ${benchmarks[0].name}, with ${backtest.vol < sp.vol ? "lower" : "higher"} volatility (${pct(backtest.vol, 1)} vs ${pct(sp.vol, 1)}).` });
   }
   if (seasonBalance != null) insights.push({ level: seasonBalance >= 70 ? "good" : "info", text: `All-season balance ${seasonBalance}/100 — ${seasonBalance >= 70 ? "risk is spread across growth and inflation environments, the way Dalio intends" : `most risk is aimed at ${seasons.slice().sort((a, b) => b.share - a.share)[0].name.toLowerCase()}`}.` });
+  if (backtest && stocks.length) notes.push("Hindsight warning: backtests of individual stocks you pick today flatter them — you already know they survived and grew. Index funds don't have this bias.");
   if (backtest && backtest.years < 8) notes.push(`The backtest covers only ${backtest.years} years (limited by the youngest holding) — too short to include a full cycle.`);
 
   return { market, base, amount, holdings: rows, weightedFee, backtest, benchmarks, seasons, seasonBalance, insights, notes, disclaimer: DISCLAIMER };
