@@ -15,7 +15,9 @@ import { isAllowedModel, DEFAULT_MODEL } from "./models";
 import { gatewayConfigured, gatewayText } from "./gateway";
 import { withLiveData } from "./personas";
 import { SECTOR_ENGINE, analyzeAll, indexForSymbol, jobStatus, quoteUniverse, resolveQuotes, runStep, startRefresh, summarize, type Quotes, type SectorAnalysis, type SectorStore, type SectorSummary } from "./sectors";
-import { COUNTRIES, analyzeChina, analyzeIndia, analyzeJapan, analyzeKorea, asiaDataReady, indiaDataReady } from "./world";
+import { COUNTRIES, TOPDOWN_MARKETS, analyzeMarket, asiaDataReady, indiaDataReady } from "./world";
+import { applyCrossCheck } from "./crosscheck";
+import { getBacktest } from "./backtest";
 import { marketContext, sectorContextFor } from "./sectorContext";
 
 const json = (data: unknown, status = 200) =>
@@ -62,7 +64,7 @@ export class StockChatAgent extends Agent<Env> {
     const method = request.method;
     try {
       if (this.name === SECTOR_ENGINE) {
-        return path.startsWith("/api/sectors") || path.startsWith("/api/markets")
+        return path.startsWith("/api/sectors") || path.startsWith("/api/markets") || path.startsWith("/api/backtest")
           ? await this.handleSectors(request, path, method)
           : new Response("not found", { status: 404 });
       }
@@ -130,6 +132,10 @@ export class StockChatAgent extends Agent<Env> {
     // Callers may POST live quotes they fetched themselves (see sectorContext.ts).
     const body = method === "POST" ? ((await request.json().catch(() => ({}))) as { quotes?: Quotes }) : {};
     if (path.startsWith("/api/markets")) return this.handleMarkets(store, path, body.quotes ?? null);
+    if (path === "/api/backtest") {
+      const bt = await getBacktest(store, this.env);
+      return bt ? json(bt.result) : json({ error: "backtest data not ready yet" }, 202);
+    }
     const all = await analyzeAll(store, this.env, body.quotes ?? null);
     const job = jobStatus(store);
     if (!all) {
@@ -151,12 +157,9 @@ export class StockChatAgent extends Agent<Env> {
     const parts = path.split("/").filter(Boolean).slice(2).map((p) => decodeURIComponent(p).toUpperCase()); // [code?, id?]
     const { quotes } = await resolveQuotes(store, provided).catch(() => ({ quotes: {} as Quotes }));
     const qmap = new Map(Object.entries(quotes));
-    const [us, india, china, japan, korea] = await Promise.all([
+    const [us, ...others] = await Promise.all([
       analyzeAll(store, this.env, quotes).catch(() => null),
-      analyzeIndia(store, this.env, qmap).catch(() => null),
-      analyzeChina(store, this.env, qmap).catch(() => null),
-      analyzeJapan(store, this.env, qmap).catch(() => null),
-      analyzeKorea(store, this.env, qmap).catch(() => null),
+      ...TOPDOWN_MARKETS.map((c) => analyzeMarket(store, this.env, c, qmap).catch(() => null)),
     ]);
     // Build missing data in the background — at most once every 6 hours, so a
     // persistently unreachable source can't trigger refresh loops.
@@ -167,7 +170,9 @@ export class StockChatAgent extends Agent<Env> {
         await this.kickSectorRefresh();
       }
     }
-    const byCountry: Record<string, Map<string, SectorAnalysis> | null> = { US: us, IN: india, CN: china, JP: japan, KR: korea };
+    const byCountry: Record<string, Map<string, SectorAnalysis> | null> = { US: us, ...Object.fromEntries(TOPDOWN_MARKETS.map((c, i) => [c, others[i]])) };
+    // Independent expert verification on every valuation (logged weekly).
+    for (const m of Object.values(byCountry)) for (const a of m?.values() ?? []) applyCrossCheck(a, store, qmap);
     const job = jobStatus(store);
     const rank = (rows: SectorSummary[]) => rows.sort((a, b) => (a.priceToValue ?? 9) - (b.priceToValue ?? 9));
 
@@ -198,7 +203,11 @@ export class StockChatAgent extends Agent<Env> {
       return json({ country, status: job.running ? "refreshing" : "ready", ...job, rows: rank([...all.values()].map(summarize)) });
     }
     const a = all?.get(parts[1]) ?? (country.code === "US" ? all?.get(indexForSymbol(parts[1])?.id ?? "") : undefined);
-    return a ? json(a) : json({ error: `unknown index ${parts[1]}` }, all ? 404 : 202);
+    if (!a) return json({ error: `unknown index ${parts[1]}` }, all ? 404 : 202);
+    // Backtested track record for this index (past calls vs what happened next).
+    const bt = await getBacktest(store, this.env).catch(() => null);
+    if (bt) a.track = bt.calls.filter((c) => c.market === country.code && c.id === a.id).map((c) => ({ year: c.year, pv: c.pv, verdictKey: c.verdictKey, r3: c.r3, r5: c.r5 }));
+    return json(a);
   }
 
   // ----------------------------------------------------------- conversations

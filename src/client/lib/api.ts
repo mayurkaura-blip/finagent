@@ -250,6 +250,24 @@ export interface SectorSummary {
   pe: number | null; medianPE: number | null; priceToValue: number | null; centsPerDollar: number | null; discount: number | null;
   verdict: string; verdictKey: VerdictKey; grade: string; trendGrowth: number | null; confidence: string; buyZone: boolean; flags: number;
   caveat?: string;
+  xcheck?: "verified" | "minor-differences" | "review" | "unavailable";
+}
+export interface XCheck { source: string; metric: string; ours: string; theirs: string; diff: number | null; status: "agree" | "minor" | "differs" | "info"; note?: string }
+export interface CrossCheck {
+  status: "verified" | "minor-differences" | "review" | "unavailable"; summary: string; checkedAt: string; checks: XCheck[];
+  log: { week: string; status: string; ourPE: number | null; theirPE: number | null; ourCall: string; theirCall: string | null }[];
+}
+export interface BacktestBucket { label: string; n: number; mean: number | null; median: number | null; positive: number | null }
+export interface BacktestHorizon {
+  buckets: BacktestBucket[]; spreadCheapVsExpensive: number | null; rankIC: number | null; rankICPositiveYears: string; naiveIC: number | null;
+  hitRateCheap: number | null; hitRateExpensive: number | null; buyZoneMean: number | null; allMean: number | null;
+  withinIC: number | null; withinICPositive: string; timingSpread: number | null; timingPositive: string;
+}
+export interface BacktestResult {
+  generatedAt: string; years: [number, number]; calls: number; indexes: number; markets: string[];
+  horizons: { r3: BacktestHorizon; r5: BacktestHorizon };
+  byMarket: { market: string; calls: number; rankIC5: number | null; spread5: number | null }[];
+  conclusions: string[]; caveats: string[];
 }
 export interface SectorList { status: "building" | "refreshing" | "ready"; running: boolean; progress: number; total: number; rows: SectorSummary[]; asOf?: string }
 export interface CountryRef { code: string; name: string; flag: string; currency: string; source: string; status: "live" | "soon"; headline: string }
@@ -262,6 +280,7 @@ export interface MarketList { country: CountryRef; status: "building" | "refresh
 export interface SectorAnalysis {
   id: string; name: string; kind: "broad" | "sector"; blurb: string;
   country?: string; currency?: string; unit?: "aggregate" | "index"; method?: string; indexLevel?: number | null; fairIndexLevel?: number | null; bondLabel?: string;
+  crossCheck?: CrossCheck; track?: { year: number; pv: number; verdictKey: VerdictKey; r3: number | null; r5: number | null }[];
   etf: EtfInfo; alternatives: EtfInfo[]; constituents: number; coverage: number; holdingsAsOf: string;
   current: { marketCap: number; earningsTTM: number; pe: number; earningsYield: number } | null;
   history: { year: number; pe: number | null; earnings: number | null; growth: number | null; earningsIndex: number | null; coverage: number; y10: number | null }[];
@@ -335,6 +354,7 @@ export const api = {
   sectors: () => j<SectorList>("/api/sectors"),
   markets: () => j<{ countries: CountryCard[]; running: boolean; progress: number; total: number }>("/api/markets"),
   market: (code: string) => j<MarketList>(`/api/markets/${encodeURIComponent(code)}`),
+  backtest: () => j<BacktestResult>("/api/backtest"),
   marketIndex: (code: string, id: string) => j<SectorAnalysis>(`/api/markets/${encodeURIComponent(code)}/${encodeURIComponent(id)}`),
   sector: (id: string) => j<SectorAnalysis>(`/api/sectors/${encodeURIComponent(id)}`),
   daySetup: (symbol: string) => j<DayTradeSetup>(`/api/daysetup?symbol=${encodeURIComponent(symbol)}`),

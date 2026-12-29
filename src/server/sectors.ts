@@ -21,6 +21,7 @@ import { yahooFetch } from "./market";
 import { yahooAuthed } from "./earnings";
 import { readXlsx } from "./xlsx";
 import { INDIA_INDEXES, NSE_SWITCH, fetchDay, fetchNseLatest, fetchNseYearEnd } from "./nse";
+import { WPE_PATHS, fetchDamodaranErp, fetchWorldPe } from "./experts";
 import { CHINA_INDEXES, JAPAN_INDEXES, KOREA_INDEXES, fetchCsi, fetchKrxLatest, fetchKrxYearEnd, fetchNikkeiLatest, fetchNikkeiYearEnd } from "./asia";
 import { DISCLAIMER } from "./types";
 import type { Env } from "./types";
@@ -83,7 +84,7 @@ export const getJson = <T>(s: SectorStore, k: string): T | null => {
 export const setJson = (s: SectorStore, k: string, v: unknown) => s.set(k, JSON.stringify(v));
 
 interface Holdings { asOf: string; rows: [string, number][] }
-interface PriceHist { ye: Record<string, number>; splits: [number, number][]; at: number }
+export interface PriceHist { ye: Record<string, number>; splits: [number, number][]; at: number }
 interface Meta { refreshedAt: number; lastYear: number; holdingsAsOf: string; errors: string[] }
 interface Job {
   tasks: Task[];
@@ -104,6 +105,9 @@ type Task =
   | { t: "nkLatest" }
   | { t: "krx"; code: string; y: number }
   | { t: "krxLatest"; code: string }
+  | { t: "wpe"; path: string }
+  | { t: "erp" }
+  | { t: "etfPrices"; tickers: string[] }
   | { t: "finish" };
 
 // ---------------------------------------------------------------- SEC concepts
@@ -123,6 +127,14 @@ const CONCEPTS: { c: string; unit: string; instant?: boolean }[] = [
 
 // Last calendar year whose 10-K data is essentially complete (most filers report
 // by the end of March).
+// First year of stored history per source (deeper than the 10-yr window so the
+// backtest can re-run past valuations with a full decade of prior data).
+export const HISTORY_START = { nse: 2012, asia: 2008 };
+
+// ETFs whose long price histories are needed: HK/TW/CA/AU valuations (World PE
+// Ratio P/E × ETF price) and the US backtest proxy.
+export const REFERENCE_ETFS = ["EWH", "EWT", "EWC", "EWA", "SPY", "DIA", "XLK", "XLF", "XLV", "XLE", "XLI", "XLY", "XLP", "XLU", "XLB", "XLRE", "XLC"];
+
 export function lastCompleteYear(now = new Date()): number {
   return now.getUTCMonth() >= 3 ? now.getUTCFullYear() - 1 : now.getUTCFullYear() - 2;
 }
@@ -143,7 +155,7 @@ export function startRefresh(store: SectorStore): boolean {
   return true;
 }
 
-const COST: Record<Task["t"], number> = { holdings: 14, ciks: 2, frame: 2, prices: 10, nse: 4, nseLatest: 4, nseSwitch: 2, csi: 6, nk: 4, nkLatest: 4, krx: 1, krxLatest: 1, finish: 0 };
+const COST: Record<Task["t"], number> = { holdings: 14, ciks: 2, frame: 2, prices: 10, nse: 4, nseLatest: 4, nseSwitch: 2, csi: 6, nk: 4, nkLatest: 4, krx: 1, krxLatest: 1, wpe: 4, erp: 1, etfPrices: 8, finish: 0 };
 
 // Run one bounded slice of the job (keeps each invocation well under subrequest
 // and CPU limits). Returns true while more work remains.
@@ -201,17 +213,21 @@ async function runTask(store: SectorStore, job: Job, task: Task): Promise<void> 
     for (let i = 0; i < stale.length; i += 25) job.tasks.push({ t: "prices", tickers: stale.slice(i, i + 25) });
     // India: NSE's official index P/E history (year-ends are immutable once stored).
     const thisYear = new Date().getUTCFullYear();
-    for (let y = 2014; y < thisYear; y++) if (y >= thisYear - 1 || !store.get(`nse:${y}`)) job.tasks.push({ t: "nse", y });
+    for (let y = HISTORY_START.nse; y < thisYear; y++) if (y >= thisYear - 1 || !store.get(`nse:${y}`)) job.tasks.push({ t: "nse", y });
     if (!store.get("nse:switch")) job.tasks.push({ t: "nseSwitch" });
     job.tasks.push({ t: "nseLatest" });
     // China / Japan / Korea official index valuation histories.
     for (const d of CHINA_INDEXES) job.tasks.push({ t: "csi", code: d.code });
-    for (let y = 2014; y < thisYear; y++) if (y >= thisYear - 1 || !store.get(`nk:${y}`)) job.tasks.push({ t: "nk", y });
+    for (let y = HISTORY_START.asia; y < thisYear; y++) if (y >= thisYear - 1 || !store.get(`nk:${y}`)) job.tasks.push({ t: "nk", y });
     job.tasks.push({ t: "nkLatest" });
     for (const d of KOREA_INDEXES) {
-      for (let y = 2014; y < thisYear; y++) if (y >= thisYear - 1 || !store.get(`krx:${d.code}:${y}`)) job.tasks.push({ t: "krx", code: d.code, y });
+      for (let y = HISTORY_START.asia; y < thisYear; y++) if (y >= thisYear - 1 || !store.get(`krx:${d.code}:${y}`)) job.tasks.push({ t: "krx", code: d.code, y });
       job.tasks.push({ t: "krxLatest", code: d.code });
     }
+    // Independent expert references (cross-checks; also the P/E history for HK/TW/CA/AU).
+    for (const path of WPE_PATHS) job.tasks.push({ t: "wpe", path });
+    job.tasks.push({ t: "erp" });
+    for (let i = 0; i < REFERENCE_ETFS.length; i += 6) job.tasks.push({ t: "etfPrices", tickers: REFERENCE_ETFS.slice(i, i + 6) });
     job.tasks.push({ t: "finish" });
   } else if (task.t === "frame") {
     const def = CONCEPTS.find((x) => x.c === task.c)!;
@@ -255,6 +271,18 @@ async function runTask(store: SectorStore, job: Job, task: Task): Promise<void> 
   } else if (task.t === "krxLatest") {
     const snap = await fetchKrxLatest(task.code);
     if (snap) setJson(store, `krx:${task.code}:latest`, snap);
+  } else if (task.t === "wpe") {
+    setJson(store, `wpe:${task.path}`, await fetchWorldPe(task.path));
+  } else if (task.t === "erp") {
+    setJson(store, "erp:damodaran", await fetchDamodaranErp());
+  } else if (task.t === "etfPrices") {
+    await Promise.all(task.tickers.map(async (t) => {
+      try {
+        setJson(store, `etfp:${t}`, await priceHistory(t, "max"));
+      } catch {
+        /* keep the previous copy */
+      }
+    }));
   } else if (task.t === "nseLatest") {
     const day = await fetchNseLatest();
     if (day) setJson(store, "nse:latest", day);
@@ -288,8 +316,8 @@ function universeTickers(store: SectorStore): string[] {
 }
 
 // Year-end closes (split-adjusted to today's share basis) + split history.
-async function priceHistory(ticker: string): Promise<PriceHist> {
-  const j = await yahooFetch(`/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1mo&range=15y&events=split`);
+async function priceHistory(ticker: string, range = "15y"): Promise<PriceHist> {
+  const j = await yahooFetch(`/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1mo&range=${range}&events=split`);
   const res = j?.chart?.result?.[0];
   if (!res) throw new Error("no chart");
   const ts: number[] = res.timestamp ?? [];
@@ -310,7 +338,7 @@ async function priceHistory(ticker: string): Promise<PriceHist> {
 // Quotes are fetched by the caller (the Worker or a user agent) and passed in,
 // because the engine instance's own Yahoo access can be rate-limited after its
 // bulk price-history refresh. The last good set is persisted as a fallback.
-export interface Quote { price: number; cap: number | null; eps: number | null; er: number | null; aum: number | null; dollarVol: number | null; name: string }
+export interface Quote { price: number; cap: number | null; eps: number | null; er: number | null; aum: number | null; dollarVol: number | null; name: string; pe?: number | null }
 export type Quotes = Record<string, Quote>;
 let quoteCache: { at: number; key: string; quotes: Quotes } | null = null;
 
@@ -318,7 +346,7 @@ export async function fetchQuotes(tickers: string[]): Promise<Quotes> {
   const key = tickers.length + ":" + tickers.slice(0, 5).join(",");
   if (quoteCache && quoteCache.key === key && Date.now() - quoteCache.at < 15 * 60_000) return quoteCache.quotes;
   const out: Quotes = {};
-  const fields = "regularMarketPrice,marketCap,epsTrailingTwelveMonths,netExpenseRatio,netAssets,averageDailyVolume3Month,shortName,longName";
+  const fields = "regularMarketPrice,marketCap,epsTrailingTwelveMonths,trailingPE,netExpenseRatio,netAssets,averageDailyVolume3Month,shortName,longName";
   for (let i = 0; i < tickers.length; i += 50) {
     const batch = tickers.slice(i, i + 50);
     const j = await yahooAuthed(`/v7/finance/quote?symbols=${encodeURIComponent(batch.join(","))}&fields=${fields}`);
@@ -332,6 +360,7 @@ export async function fetchQuotes(tickers: string[]): Promise<Quotes> {
         aum: q.netAssets ?? null,
         dollarVol: q.averageDailyVolume3Month ? q.averageDailyVolume3Month * q.regularMarketPrice : null,
         name: q.longName || q.shortName || q.symbol,
+        pe: q.trailingPE ?? null,
       };
     }
   }
@@ -347,6 +376,7 @@ export function quoteUniverse(store: SectorStore): string[] {
     ...INDEXES.flatMap((d) => [d.etf, ...d.alts]),
     ...INDIA_INDEXES.flatMap((d) => (d.etf ? [d.etf.symbol] : [])),
     ...[...CHINA_INDEXES, ...JAPAN_INDEXES, ...KOREA_INDEXES].flatMap((d) => [...(d.etf ? [d.etf.symbol] : []), ...(d.alts ?? [])]),
+    ...REFERENCE_ETFS, "INDA", "FXI", "FLCA", "FLAU", "FLTW",
   ])];
 }
 
@@ -375,7 +405,7 @@ export async function bondYields(env: Env, series = "DGS10", fallback = DEFAULT_
   try {
     const [latest, annual] = await Promise.all([
       fetch(`${base}&sort_order=desc&limit=10`).then((r) => r.json() as Promise<any>),
-      fetch(`${base}&frequency=a&aggregation_method=eop&observation_start=2010-01-01`).then((r) => r.json() as Promise<any>),
+      fetch(`${base}&frequency=a&aggregation_method=eop&observation_start=2000-01-01`).then((r) => r.json() as Promise<any>),
     ]);
     const now = Number((latest.observations ?? []).find((o: any) => o.value !== ".")?.value) / 100;
     const byYear: Record<number, number> = {};
@@ -534,6 +564,8 @@ export interface SectorAnalysis {
   indexLevel?: number | null;
   fairIndexLevel?: number | null;
   bondLabel?: string; // e.g. "India 10-yr G-Sec"
+  crossCheck?: import("./crosscheck").CrossCheck; // independent expert verification
+  track?: { year: number; pv: number; verdictKey: VerdictKey; r3: number | null; r5: number | null }[]; // backtested past calls
   kind: "broad" | "sector";
   blurb: string;
   etf: EtfInfo;
@@ -572,6 +604,7 @@ export interface SectorSummary {
   pe: number | null; medianPE: number | null; priceToValue: number | null; centsPerDollar: number | null; discount: number | null;
   verdict: string; verdictKey: VerdictKey; grade: string; trendGrowth: number | null; confidence: string; buyZone: boolean; flags: number;
   caveat?: string; // most important warning (for chat grounding)
+  xcheck?: string; // cross-check status
 }
 
 // ---------------------------------------------------------------- compute
@@ -902,6 +935,7 @@ export function summarize(a: SectorAnalysis): SectorSummary {
     verdict: a.verdict, verdictKey: a.verdictKey, grade: a.quality.grade, trendGrowth: a.stats.trendGrowth, confidence: a.confidence,
     buyZone: a.buyZone, flags: a.flags.filter((f) => f.level === "warn").length,
     caveat: (a.flags.find((f) => f.level === "warn") ?? a.flags.find((f) => /disagree|trough/.test(f.text)))?.text,
+    xcheck: a.crossCheck?.status,
   };
 }
 
@@ -917,6 +951,8 @@ export function sectorToContext(a: SectorAnalysis): string {
     fv ? `  Fair P/E ${fv.fairPE} (methods: ${a.methods.map((m) => `${m.label} ${m.impliedPE}x`).join(", ")})${a.etfFairPrice != null ? `; ${a.etf.symbol} fair-value equivalent ≈ ${a.etfFairPrice} vs ${a.etf.price}` : ""}.` : "",
     `  Quality ${a.quality.grade}. Why: ${a.reasons.join(" ")}`,
     a.flags.length ? `  Flags: ${a.flags.map((f) => f.text).join(" ")}` : "",
+    a.crossCheck ? `  Independent cross-check (${a.crossCheck.status}): ${a.crossCheck.summary} ${a.crossCheck.checks.map((c) => `${c.source} ${c.metric}: ours ${c.ours} vs theirs ${c.theirs} (${c.status})`).join("; ")}.` : "",
+    a.track?.length ? `  Backtested track record: ${a.track.map((t) => `${t.year}: ${t.pv.toFixed(2)} → next 5y ${t.r5 != null ? (t.r5 * 100).toFixed(1) + "%/yr" : "n/a"}`).join("; ")}.` : "",
   ];
   return lines.filter(Boolean).join("\n");
 }

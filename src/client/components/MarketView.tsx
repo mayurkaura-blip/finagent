@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, streamChat, type CountryCard, type EtfInfo, type MarketList, type SectorAnalysis, type SectorSummary, type VerdictKey } from "../lib/api";
+import { api, streamChat, type BacktestResult, type CountryCard, type EtfInfo, type MarketList, type SectorAnalysis, type SectorSummary, type VerdictKey } from "../lib/api";
 import { bigUSD, checkColor, fmt, gradeColor } from "../lib/format";
 import { Bubble } from "./ChatPanel";
 
@@ -74,12 +74,77 @@ function WorldView({ onOpen }: { onOpen: (code: string) => void }) {
             {data.countries.map((c) => <CountryTile key={c.code} c={c} onOpen={onOpen} />)}
           </div>
         )}
+        <BacktestCard />
         <p className="text-[10px] text-slate-600 mt-4 leading-relaxed">
           US: bottom-up from SEC filings of every member (12 yrs). India, China, Japan and South Korea: each index provider&rsquo;s official P/E history
-          (NSE, CSI, Nikkei, KRX) since 2014. Bond yields: FRED. More markets are being added. Educational only — not financial advice.
+          (NSE, CSI, Nikkei, KRX). Hong Kong, Taiwan, Canada and Australia: World PE Ratio&rsquo;s monthly P/E for the MSCI country index (via iShares ETFs, in USD).
+          Every valuation is cross-checked against World PE Ratio, Yahoo Finance and Prof. Damodaran&rsquo;s implied equity risk premium. Bond yields: FRED. Educational only — not financial advice.
         </p>
       </div>
     </main>
+  );
+}
+
+// How accurate has the method been? Replays past year-end calls and compares
+// them with what each index did next (no look-ahead).
+function BacktestCard() {
+  const [bt, setBt] = useState<BacktestResult | null>(null);
+  const [h, setH] = useState<"r3" | "r5">("r3");
+  const [open, setOpen] = useState(false);
+  useEffect(() => { api.backtest().then(setBt).catch(() => {}); }, []);
+  if (!bt?.calls) return null;
+  const x = bt.horizons[h];
+  const maxAbs = Math.max(...x.buckets.map((b) => Math.abs(b.mean ?? 0)), 0.01);
+  const col = ["#34d399", "#a3e635", "#fbbf24", "#fb923c", "#f87171"];
+  return (
+    <div className="card p-4 mt-5">
+      <div className="flex items-center justify-between flex-wrap gap-2 mb-1">
+        <h3 className="text-sm font-semibold">🔬 How accurate is this? — backtest</h3>
+        <div className="flex gap-1 bg-white/5 rounded-lg p-0.5">
+          {(["r3", "r5"] as const).map((k) => (
+            <button key={k} onClick={() => setH(k)} className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${h === k ? "bg-white/10 text-white" : "text-slate-400"}`}>
+              next {k === "r3" ? "3" : "5"} yrs
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="text-[11px] text-slate-500 mb-3">
+        The same engine was re-run as of every year-end {bt.years[0]}–{bt.years[1]} using only data available then: {bt.calls} calls on {bt.indexes} indexes in {bt.markets.length} markets.
+      </p>
+      <ul className="space-y-1.5 mb-3">
+        {bt.conclusions.map((c, i) => <li key={i} className="flex gap-2 text-xs text-slate-300 leading-relaxed"><span className="text-sky-400 shrink-0">•</span><span>{c}</span></li>)}
+      </ul>
+      <div className="text-[11px] text-slate-400 font-semibold mb-1">Average annual price return over the next {h === "r3" ? "3" : "5"} years, by verdict at the time</div>
+      <div className="space-y-1">
+        {x.buckets.map((b, i) => (
+          <div key={b.label} className="flex items-center gap-2 text-[11px]">
+            <span className="w-40 shrink-0 text-slate-400">{b.label} <span className="text-slate-600">(n={b.n})</span></span>
+            <div className="flex-1 h-3 bg-white/5 rounded relative">
+              {b.mean != null && <div className="h-3 rounded" style={{ width: `${(Math.abs(b.mean) / maxAbs) * 100}%`, background: col[i], opacity: b.mean < 0 ? 0.5 : 1 }} />}
+            </div>
+            <span className="w-14 text-right tabular-nums">{pctS(b.mean, 1, true)}</span>
+          </div>
+        ))}
+      </div>
+      <div className="grid grid-cols-3 gap-2 mt-3 text-center">
+        <Stat label="Timing edge (same index)" value={`${pctS(x.timingSpread, 1, true)}/yr`} />
+        <Stat label="Sector ranking (in-country)" value={`ρ ${fmt(x.withinIC, 2)}`} />
+        <Stat label="Country ranking (pooled)" value={`ρ ${fmt(x.rankIC, 2)}`} />
+      </div>
+      <button onClick={() => setOpen(!open)} className="text-[11px] text-sky-400 hover:underline mt-3">{open ? "Hide" : "Show"} details & caveats</button>
+      {open && (
+        <div className="mt-2 space-y-2">
+          <table className="w-full text-[11px] tabular-nums">
+            <thead><tr className="text-slate-500"><th className="text-left font-medium">Market</th><th className="text-right font-medium">Calls</th><th className="text-right font-medium">Rank ρ (5y)</th><th className="text-right font-medium">Cheap − expensive (5y)</th></tr></thead>
+            <tbody>{bt.byMarket.map((m) => (
+              <tr key={m.market} className="border-t border-white/5"><td className="py-1">{m.market}</td><td className="text-right">{m.calls}</td><td className="text-right">{fmt(m.rankIC5, 2)}</td><td className="text-right">{pctS(m.spread5, 1, true)}</td></tr>
+            ))}</tbody>
+          </table>
+          <ul className="space-y-1">{bt.caveats.map((c, i) => <li key={i} className="text-[10px] text-slate-500 leading-relaxed">• {c}</li>)}</ul>
+          <p className="text-[10px] text-slate-600">ρ = Spearman rank correlation between cheapness (price ÷ fair value) and later returns: +1 perfect, 0 no skill, −1 backwards.</p>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -334,6 +399,7 @@ function IndexTable({ title, rows, ccy, selected, onSelect }: { title: string; r
                         {r.name}
                         {r.flags > 0 && <span title="Has a warning flag" className="text-amber-300 text-[10px]">⚠</span>}
                         {r.buyZone && <span className="text-[9px] px-1 rounded bg-emerald-500/20 text-emerald-300 font-bold">BUY ZONE</span>}
+                        {r.xcheck && r.xcheck !== "unavailable" && <span title={`Expert cross-check: ${xStyle[r.xcheck].label}`} className={`text-[9px] px-1 rounded ${xStyle[r.xcheck].cls}`}>{xStyle[r.xcheck].icon}</span>}
                       </div>
                       <div className="text-[10px] text-slate-500">{r.etf !== "—" ? r.etf.replace(/\.NS$/, "") : "index fund only"}{r.expenseRatio != null ? ` · ${r.expenseRatio}% fee` : ""}</div>
                     </td>
@@ -414,6 +480,8 @@ function IndexDetail({ a }: { a: SectorAnalysis }) {
       <EarningsCard a={a} />
       <FairValueCard a={a} />
       <QualityCard a={a} />
+      <CrossCheckCard a={a} />
+      <TrackRecordCard a={a} />
       <EtfCard a={a} />
       <p className="text-[10px] text-slate-600 leading-relaxed px-1">
         {a.method ? `${a.method}. ` : ""}
@@ -682,6 +750,78 @@ function QualityCard({ a }: { a: SectorAnalysis }) {
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+const xStyle: Record<string, { label: string; cls: string; icon: string }> = {
+  verified: { label: "Verified", cls: "bg-emerald-500/15 text-emerald-300", icon: "✓" },
+  "minor-differences": { label: "Minor differences", cls: "bg-amber-400/15 text-amber-300", icon: "≈" },
+  review: { label: "Needs review", cls: "bg-rose-500/15 text-rose-300", icon: "⚠" },
+  unavailable: { label: "No reference", cls: "bg-white/5 text-slate-400", icon: "–" },
+};
+
+// Independent expert verification, re-run on every refresh and logged weekly.
+function CrossCheckCard({ a }: { a: SectorAnalysis }) {
+  const x = a.crossCheck;
+  if (!x) return null;
+  const st = xStyle[x.status];
+  const color = { agree: "#34d399", minor: "#fbbf24", differs: "#f87171", info: "#9aa7b8" } as const;
+  return (
+    <div className="card p-4">
+      <div className="flex items-center justify-between mb-1">
+        <h3 className="text-sm font-semibold">✅ Expert cross-check</h3>
+        <span className={`chip ${st.cls}`}>{st.icon} {st.label}</span>
+      </div>
+      <p className="text-[11px] text-slate-400 mb-2">{x.summary}</p>
+      <div className="space-y-1.5">
+        {x.checks.map((c, i) => (
+          <div key={i} className="rounded-lg bg-white/4 px-2.5 py-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-slate-300">{c.metric} <span className="text-slate-500">· {c.source}</span></span>
+              <span style={{ color: color[c.status] }} className="font-semibold">{c.status}</span>
+            </div>
+            <div className="text-[11px] tabular-nums text-slate-400">
+              ours <span className="text-slate-200">{c.ours}</span> vs theirs <span className="text-slate-200">{c.theirs}</span>
+              {c.diff != null && c.metric !== "Equity risk premium" && <span className="text-slate-500"> ({c.diff >= 0 ? "+" : ""}{(c.diff * 100).toFixed(0)}%)</span>}
+            </div>
+            {c.note && <div className="text-[10px] text-slate-600 leading-snug">{c.note}</div>}
+          </div>
+        ))}
+      </div>
+      {x.log.length > 0 && (
+        <div className="mt-2 text-[10px] text-slate-500">
+          Verification log: {x.log.map((l) => `${l.week} ${xStyle[l.status]?.icon ?? "?"}`).join(" · ")}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// This index's backtested calls: what the engine said at each past year-end and what happened next.
+function TrackRecordCard({ a }: { a: SectorAnalysis }) {
+  const t = a.track;
+  if (!t?.length) return null;
+  const ccy = a.currency ?? "USD";
+  return (
+    <div className="card p-4">
+      <h3 className="text-sm font-semibold mb-1">🔬 Track record for this index</h3>
+      <div className="text-[11px] text-slate-500 mb-2">What the engine would have said at each year-end (using only data available then), and the index&rsquo;s price return afterwards.</div>
+      <table className="w-full text-[11px] tabular-nums">
+        <thead><tr className="text-slate-500"><th className="text-left font-medium py-1">Year-end</th><th className="text-right font-medium">Pay per {unitOf(ccy)}</th><th className="text-left font-medium pl-2">Verdict</th><th className="text-right font-medium">Next 3y</th><th className="text-right font-medium">Next 5y</th></tr></thead>
+        <tbody>
+          {t.map((r) => (
+            <tr key={r.year} className="border-t border-white/5">
+              <td className="py-1">{r.year}</td>
+              <td className="text-right" style={{ color: verdictColor[r.verdictKey] }}>{perUnit(r.pv, ccy)}</td>
+              <td className="pl-2" style={{ color: verdictColor[r.verdictKey] }}>{r.verdictKey.replace("very-", "very ").replace("-", " ")}</td>
+              <td className="text-right" style={{ color: r.r3 == null ? "#9aa7b8" : r.r3 >= 0 ? "#34d399" : "#f87171" }}>{r.r3 != null ? `${pctS(r.r3, 1, true)}/yr` : "—"}</td>
+              <td className="text-right" style={{ color: r.r5 == null ? "#9aa7b8" : r.r5 >= 0 ? "#34d399" : "#f87171" }}>{r.r5 != null ? `${pctS(r.r5, 1, true)}/yr` : "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="text-[10px] text-slate-600 mt-1">Price returns, excluding dividends. Past results don&rsquo;t guarantee future ones.</p>
     </div>
   );
 }

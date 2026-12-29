@@ -47,7 +47,7 @@ export const CHINA_INDEXES: TopDownDef[] = [
 ];
 
 export async function fetchCsi(code: string): Promise<History> {
-  const url = `https://www.csindex.com.cn/csindex-home/perf/index-perf?indexCode=${code}&startDate=20141201&endDate=${ymd(new Date())}`;
+  const url = `https://www.csindex.com.cn/csindex-home/perf/index-perf?indexCode=${code}&startDate=20081201&endDate=${ymd(new Date())}`;
   let r = await fetch(url, { headers: { "User-Agent": UA, Accept: "application/json" } });
   // CSI throttles bursts (403/429): back off and retry.
   for (let i = 1; i <= 3 && (r.status === 403 || r.status === 429); i++) {

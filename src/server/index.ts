@@ -207,6 +207,9 @@ export default {
       }
 
       // ---- sector & index valuation (shared engine instance) ----
+      if (path === "/api/backtest") {
+        return request.method === "GET" ? engineRequest(env, path) : json({ error: "not found" }, 404);
+      }
       if (path === "/api/markets" || path.startsWith("/api/markets/")) {
         return request.method === "GET" ? engineRequest(env, path) : json({ error: "not found" }, 404);
       }

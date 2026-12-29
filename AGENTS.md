@@ -33,6 +33,8 @@ Use `dist/finagent/wrangler.json`, NOT the source `wrangler.jsonc` — the Vite 
 - `world.ts` / `nse.ts` — Indexes tab: country catalogue + India top-down valuation from NSE's public daily archive (`nsearchives.nseindia.com/content/indices/ind_close_all_DDMMYYYY.csv`: official P/E, P/B, yield for every Nifty index since 2014). Pre-2021 P/E is spliced onto NSE's consolidated basis (changeover 30→31 Mar 2021). Routes: `/api/markets`, `/api/markets/:country`, `/api/markets/:country/:id` (served by the sector engine instance).
 - `asia.ts` — official index valuation histories: China (CSI `csindex.com.cn` perf API: close + P/E, CSI 300/500/1000/SSE 50 + 10 CSI 300 sectors), Japan (Nikkei `indexes.nikkei.co.jp/en/nkave/statistics/dataload?list=per|pbr|dividend|daily`), Korea (KRX `data.krx.co.kr` MDCSTAT00702: KOSPI, KOSPI 200 + 11 sectors). `world.ts` runs one generic top-down engine for IN/CN/JP/KR. China has no FRED bond series → 2% estimate (flagged). HK/TW/CA/AU = 'soon' (no free official P/E history found).
 - Indexes-tab chat: `/api/chat` with `market: {country, id}` grounds on `marketContext()` (all indexes in the country + selected detail).
+- `experts.ts` / `crosscheck.ts` — independent expert cross-checks on every valuation: World PE Ratio (worldperatio.com monthly P/E series + valuation call; also the P/E history for HK/TW/CA/AU via EWH/EWT/EWC/EWA), Yahoo ETF trailing P/E, Prof. Damodaran's implied ERP (NYU Stern home page). Logged weekly per index (`xlog:<country>:<id>`); a material P/E disagreement adds a warning and removes the buy-zone badge.
+- `backtest.ts` — replays the top-down engine as of each year-end 2012+ (no look-ahead) for IN/CN/JP/KR/HK/TW/CA/AU + a US proxy, compares with 3y/5y forward price returns. `/api/backtest`; per-index `track` on detail. Do NOT tune model parameters to the backtest (overfitting).
 - `earnings.ts` — earnings calendar (Yahoo cookie+crumb session; Finnhub fallback for US)
 - `macro.ts` / `analysts.ts` — FRED macro + Finnhub consensus; dormant until `FRED_API_KEY` / `FINNHUB_API_KEY` secrets are set
 - `market.ts` — keyless price data (Yahoo, Coinbase, CoinGecko)
@@ -53,6 +55,7 @@ Use `dist/finagent/wrangler.json`, NOT the source `wrangler.jsonc` — the Vite 
 ## Rollback
 - Git tag `pre-sector-analysis` = last version before the Sectors tab (live version `57011c8c`).
 - Git tag `pre-index-analysis` = last version before the Indexes tab (live version `194293bd`).
+- Git tag `pre-backtest-xcheck` = before backtest / expert cross-checks / HK-TW-CA-AU (live version `8f343a38`).
 - Roll back live: `npx wrangler rollback <version-id>` (list with `npx wrangler deployments list`). Avoid new DO classes/migrations — they block rollback.
 
 ## Important constraints

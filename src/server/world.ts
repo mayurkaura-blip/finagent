@@ -6,11 +6,12 @@
 // "Nifty 50 fair value ≈ 26,800 vs 25,280 today".
 
 import {
-  ERP, bondYields, clamp, getJson, mean, median, pct, rankText, robustTrend, round,
-  type EtfInfo, type FairMethod, type HistoryRow, type QualityCheck, type Quote, type SectorAnalysis, type SectorStore, type VerdictKey, type Yields,
+  ERP, INDEXES, bondYields, clamp, getJson, mean, median, pct, rankText, robustTrend, round,
+  type EtfInfo, type FairMethod, type HistoryRow, type PriceHist, type QualityCheck, type Quote, type SectorAnalysis, type SectorStore, type VerdictKey, type Yields,
 } from "./sectors";
 import { INDIA_INDEXES, NSE_SWITCH, nseLookup, type NseDay } from "./nse";
 import { CHINA_INDEXES, JAPAN_INDEXES, KOREA_INDEXES, type History, type Row, type Snapshot, type TopDownDef } from "./asia";
+import { EXPERT_REFS, wpeLatest, wpeYearEnd, type WorldPe } from "./experts";
 import { DISCLAIMER } from "./types";
 import type { Env } from "./types";
 
@@ -30,10 +31,10 @@ export const COUNTRIES: CountryDef[] = [
   { code: "CN", name: "China", flag: "🇨🇳", currency: "CNY", headline: "CSI300", status: "live", source: "China Securities Index Co. official index P/E, since 2014" },
   { code: "JP", name: "Japan", flag: "🇯🇵", currency: "JPY", headline: "N225", status: "live", source: "Nikkei Inc. official Nikkei 225 P/E, P/B & yield, since 2014" },
   { code: "KR", name: "South Korea", flag: "🇰🇷", currency: "KRW", headline: "KOSPI200", status: "live", source: "Korea Exchange official index P/E, P/B & yield, since 2014" },
-  { code: "HK", name: "Hong Kong", flag: "🇭🇰", currency: "HKD", headline: "HSI", status: "soon", source: "No free official P/E history found yet — company-by-company build planned" },
-  { code: "TW", name: "Taiwan", flag: "🇹🇼", currency: "TWD", headline: "TAIEX", status: "soon", source: "No free official P/E history found yet — company-by-company build planned" },
-  { code: "CA", name: "Canada", flag: "🇨🇦", currency: "CAD", headline: "TSX60", status: "soon", source: "No free official P/E history found yet — company-by-company build planned" },
-  { code: "AU", name: "Australia", flag: "🇦🇺", currency: "AUD", headline: "ASX50", status: "soon", source: "No free official P/E history found yet — company-by-company build planned" },
+  { code: "HK", name: "Hong Kong", flag: "🇭🇰", currency: "USD", headline: "HKMSCI", status: "live", source: "World PE Ratio monthly P/E for MSCI Hong Kong (via EWH), in USD, since 1995" },
+  { code: "TW", name: "Taiwan", flag: "🇹🇼", currency: "USD", headline: "TWMSCI", status: "live", source: "World PE Ratio monthly P/E for MSCI Taiwan (via EWT), in USD, since 2000" },
+  { code: "CA", name: "Canada", flag: "🇨🇦", currency: "USD", headline: "CAMSCI", status: "live", source: "World PE Ratio monthly P/E for MSCI Canada (via EWC), in USD, since 1995" },
+  { code: "AU", name: "Australia", flag: "🇦🇺", currency: "USD", headline: "AUMSCI", status: "live", source: "World PE Ratio monthly P/E for MSCI Australia (via EWA), in USD, since 1995" },
 ];
 
 const DAY = 86_400_000;
@@ -43,7 +44,7 @@ const verdictOf = (pv: number | null): { key: VerdictKey; label: string } => {
 };
 
 // Per-market presentation + economics for the top-down engine.
-interface MarketCtx {
+export interface MarketCtx {
   code: string;
   currency: string;
   sym: string;
@@ -56,53 +57,60 @@ interface MarketCtx {
   growthNote: string;
   source: string;
 }
-const MARKETS: Record<string, MarketCtx> = {
+export const MARKETS: Record<string, MarketCtx> = {
   IN: { code: "IN", currency: "INR", sym: "₹", sub: "paise", locale: "en-IN", bond: "India's 10-yr G-Sec", yieldSeries: "INDIRLTLT01STM", yieldFallback: 0.07, growthPass: 0.09, growthNote: "India's nominal economy grows ~10%/yr", source: "NSE's official index P/E, P/B and dividend yield (trailing, free-float)" },
   CN: { code: "CN", currency: "CNY", sym: "¥", locale: "en-US", bond: "China's 10-yr government bond", yieldSeries: "", yieldFallback: 0.02, growthPass: 0.06, growthNote: "China's nominal economy grows ~5%/yr", source: "China Securities Index Co.'s official index P/E" },
   JP: { code: "JP", currency: "JPY", sym: "¥", locale: "en-US", bond: "Japan's 10-yr JGB", yieldSeries: "IRLTLT01JPM156N", yieldFallback: 0.015, growthPass: 0.04, growthNote: "Japan's nominal economy grows ~2–3%/yr", source: "Nikkei Inc.'s official Nikkei 225 P/E, P/B and dividend yield (index-weight basis, matching the index level)" },
   KR: { code: "KR", currency: "KRW", sym: "₩", locale: "en-US", bond: "Korea's 10-yr KTB", yieldSeries: "IRLTLT01KRM156N", yieldFallback: 0.03, growthPass: 0.05, growthNote: "Korea's nominal economy grows ~4–5%/yr", source: "Korea Exchange's official index P/E, P/B and dividend yield (weighted)" },
 };
 
+const msci = (code: string, country: string, etf: string, bond: string, yieldSeries: string, yieldFallback: number): MarketCtx => ({
+  code, currency: "USD", sym: "$", sub: "¢", locale: "en-US", bond, yieldSeries, yieldFallback, growthPass: 0.05,
+  growthNote: "earnings measured in USD, so currency moves are included",
+  source: `World PE Ratio's monthly trailing P/E for MSCI ${country} (via iShares ${etf}), priced in USD`,
+});
+MARKETS.HK = msci("HK", "Hong Kong", "EWH", "US 10-yr Treasury (the HKD is pegged to the USD)", "DGS10", 0.045);
+MARKETS.TW = msci("TW", "Taiwan", "EWT", "Taiwan's 10-yr government bond", "", 0.017);
+MARKETS.CA = msci("CA", "Canada", "EWC", "Canada's 10-yr government bond", "IRLTLT01CAM156N", 0.035);
+MARKETS.AU = msci("AU", "Australia", "EWA", "Australia's 10-yr government bond", "IRLTLT01AUM156N", 0.045);
+// US re-valued top-down from World PE Ratio's P/E history — used only by the
+// backtest (the live US view is bottom-up from SEC filings).
+MARKETS.USX = {
+  code: "US", currency: "USD", sym: "$", sub: "¢", locale: "en-US", bond: "US 10-yr Treasury", yieldSeries: "DGS10", yieldFallback: 0.045,
+  growthPass: 0.06, growthNote: "US nominal economy grows ~4–5%/yr", source: "World PE Ratio's monthly trailing P/E (backtest proxy)",
+};
+
 type IndexMeta = Pick<TopDownDef, "id" | "name" | "kind" | "financial" | "etf" | "alts" | "blurb">;
+
+export const MSCI_INDEXES: (IndexMeta & { country: string; wpe: string; priceEtf: string })[] = [
+  { id: "HKMSCI", name: "MSCI Hong Kong", kind: "broad", country: "HK", wpe: "area/hong-kong", priceEtf: "EWH", etf: { symbol: "EWH", ter: null }, blurb: "Hong Kong-listed large & mid caps (AIA, HKEX, Tencent-era financials and property)." },
+  { id: "TWMSCI", name: "MSCI Taiwan", kind: "broad", country: "TW", wpe: "area/taiwan", priceEtf: "EWT", etf: { symbol: "EWT", ter: null }, alts: ["FLTW"], blurb: "Taiwan large & mid caps — dominated by TSMC and electronics." },
+  { id: "CAMSCI", name: "MSCI Canada", kind: "broad", country: "CA", wpe: "area/canada", priceEtf: "EWC", etf: { symbol: "EWC", ter: null }, alts: ["FLCA"], blurb: "Canadian large & mid caps — banks, energy, rails and miners (≈ S&P/TSX 60)." },
+  { id: "AUMSCI", name: "MSCI Australia", kind: "broad", country: "AU", wpe: "area/australia", priceEtf: "EWA", etf: { symbol: "EWA", ter: null }, alts: ["FLAU"], blurb: "Australian large & mid caps — banks and miners (≈ S&P/ASX 50)." },
+];
 
 // ---------------------------------------------------------------- data readiness
 export function indiaDataReady(store: SectorStore): boolean {
   return !!store.get("nse:latest") && !!store.get("nse:switch") && !!store.get(`nse:${new Date().getUTCFullYear() - 1}`);
 }
 export function asiaDataReady(store: SectorStore): boolean {
-  return !!store.get(`csi:${CHINA_INDEXES[0].code}`) && !!store.get("nk:latest") && !!store.get(`krx:${KOREA_INDEXES[1].code}:latest`);
+  return !!store.get(`csi:${CHINA_INDEXES[0].code}`) && !!store.get("nk:latest") && !!store.get(`krx:${KOREA_INDEXES[1].code}:latest`)
+    && !!store.get(`wpe:${MSCI_INDEXES[0].wpe}`) && !!store.get(`etfp:${MSCI_INDEXES[0].priceEtf}`);
 }
 
-// ---------------------------------------------------------------- adapters → generic engine
-// Changes whenever a data refresh completes, so cached results never outlive their inputs.
-const refreshedAt = (store: SectorStore) => getJson<{ refreshedAt: number }>(store, "meta")?.refreshedAt ?? 0;
-const caches = new Map<string, { key: string; at: number; byId: Map<string, SectorAnalysis> }>();
-const yearsSince2014 = () => Array.from({ length: new Date().getUTCFullYear() - 2014 }, (_, i) => 2014 + i);
+// One index's valuation inputs: year-end [level, P/E, P/B, yield] by year, and
+// the latest snapshot. The live engine and the backtest both read these.
+export interface SeriesItem { def: IndexMeta; yearEndOf: (y: number) => Row | null; latest: Snapshot | null; firstYear: number; note: string[] }
+export interface MarketSeries { code: string; mkt: MarketCtx; dataKey: string; items: SeriesItem[] }
 
-async function runMarket(
-  code: string, env: Env, quotes: Map<string, Quote>, dataKey: string,
-  build: (yields: Yields, years: number[]) => (SectorAnalysis | null)[],
-): Promise<Map<string, SectorAnalysis> | null> {
-  const mkt = MARKETS[code];
-  const yields: Yields = mkt.yieldSeries ? await bondYields(env, mkt.yieldSeries, mkt.yieldFallback) : { now: mkt.yieldFallback, byYear: {}, live: false };
-  // Recompute whenever an input changes (new trading day, data, live yields, quotes).
-  const key = [dataKey, yields.live ? 1 : 0, quotes.size ? 1 : 0].join(":");
-  const hit = caches.get(code);
-  if (hit && hit.key === key && Date.now() - hit.at < 15 * 60_000) return hit.byId;
-  const byId = new Map<string, SectorAnalysis>();
-  for (const a of build(yields, yearsSince2014())) if (a) byId.set(a.id, a);
-  if (!byId.size) return null;
-  caches.set(code, { key, at: Date.now(), byId });
-  return byId;
-}
-
-export async function analyzeIndia(store: SectorStore, env: Env, quotes: Map<string, Quote>): Promise<Map<string, SectorAnalysis> | null> {
-  const latest = getJson<NseDay>(store, "nse:latest");
-  if (!latest) return null;
-  const sw = getJson<{ pre: NseDay; post: NseDay }>(store, "nse:switch");
-  return runMarket("IN", env, quotes, `${latest.date}:${sw ? 1 : 0}:${refreshedAt(store)}`, (yields, years) => {
-    const days = new Map(years.map((y) => [y, getJson<NseDay>(store, `nse:${y}`)]));
-    return INDIA_INDEXES.map((def) => {
+export function marketSeries(store: SectorStore, code: string, quotes?: Map<string, Quote>): MarketSeries | null {
+  const thisYear = new Date().getUTCFullYear();
+  if (code === "IN") {
+    const latest = getJson<NseDay>(store, "nse:latest");
+    if (!latest) return null;
+    const sw = getJson<{ pre: NseDay; post: NseDay }>(store, "nse:switch");
+    const days = new Map(Array.from({ length: thisYear - 2012 }, (_, i) => 2012 + i).map((y) => [y, getJson<NseDay>(store, `nse:${y}`)]));
+    const items = INDIA_INDEXES.map((def): SeriesItem | null => {
       const cur = nseLookup(latest, def);
       if (!cur) return null;
       // Splice factor: consolidated ÷ standalone earnings at NSE's 31-Mar-2021 changeover.
@@ -112,56 +120,120 @@ export async function analyzeIndia(store: SectorStore, env: Env, quotes: Map<str
         const f = post[0] / post[1] / (pre[0] / pre[1]);
         if (f > 0.7 && f < 1.6) splice = f;
       }
-      const yearEnd = (y: number): Row | null => {
+      const yearEndOf = (y: number): Row | null => {
         const r = nseLookup(days.get(y) ?? null, def);
         const adj = y <= NSE_SWITCH.lastYearBefore ? splice : 1; // restate pre-2021 years on the consolidated basis
         return r ? [r[0], r[1] != null ? r[1] / adj : null, r[2], r[3]] : null;
       };
       const note = `NSE switched from standalone to consolidated earnings on 31 Mar 2021${splice !== 1 ? `; earlier years are restated onto the consolidated basis using NSE's own changeover (earnings ×${splice.toFixed(2)} for this index)` : ""}.`;
-      return analyzeTopDown(def, MARKETS.IN, years, yearEnd, { date: latest.date, row: cur }, yields, quotes, [note]);
-    });
-  });
-}
-
-export async function analyzeChina(store: SectorStore, env: Env, quotes: Map<string, Quote>): Promise<Map<string, SectorAnalysis> | null> {
-  const head = getJson<History>(store, `csi:${CHINA_INDEXES[0].code}`);
-  if (!head?.latest) return null;
-  const have = CHINA_INDEXES.filter((d) => store.get(`csi:${d.code}`)).length;
-  return runMarket("CN", env, quotes, `${head.latest.date}:${have}:${refreshedAt(store)}`, (yields, years) =>
-    CHINA_INDEXES.map((def) => {
+      return { def, yearEndOf, latest: { date: latest.date, row: cur }, firstYear: 2012, note: [note] };
+    }).filter((x): x is SeriesItem => !!x);
+    return { code, mkt: MARKETS.IN, dataKey: `${latest.date}:${sw ? 1 : 0}`, items };
+  }
+  if (code === "CN") {
+    const head = getJson<History>(store, `csi:${CHINA_INDEXES[0].code}`);
+    if (!head?.latest) return null;
+    const items = CHINA_INDEXES.map((def): SeriesItem | null => {
       const h = getJson<History>(store, `csi:${def.code}`);
-      if (!h?.latest) return null;
-      return analyzeTopDown(def, MARKETS.CN, years, (y) => h.yearEnd[y] ?? null, h.latest, yields, quotes, [
-        "China's 10-yr government bond yield isn't available from FRED, so a 2% estimate is used for discounting and the rate-adjusted method is skipped.",
-        "CSI's free data has no price-to-book, so return-on-equity checks are unavailable for China.",
-      ]);
-    }));
-}
-
-export async function analyzeJapan(store: SectorStore, env: Env, quotes: Map<string, Quote>): Promise<Map<string, SectorAnalysis> | null> {
-  const latest = getJson<Snapshot>(store, "nk:latest");
-  if (!latest) return null;
-  return runMarket("JP", env, quotes, `${latest.date}:${refreshedAt(store)}`, (yields, years) =>
-    JAPAN_INDEXES.map((def) =>
-      analyzeTopDown(def, MARKETS.JP, years, (y) => getJson<Row>(store, `nk:${y}`), latest, yields, quotes, [
-        "Japan's sector P/E histories aren't published for free, so only the Nikkei 225 is valued. The US-listed EWJ / FLJP funds track broader Japan indexes.",
-      ])));
-}
-
-export async function analyzeKorea(store: SectorStore, env: Env, quotes: Map<string, Quote>): Promise<Map<string, SectorAnalysis> | null> {
-  const head = getJson<Snapshot>(store, `krx:${KOREA_INDEXES[1].code}:latest`);
-  if (!head) return null;
-  const have = KOREA_INDEXES.filter((d) => store.get(`krx:${d.code}:latest`)).length;
-  return runMarket("KR", env, quotes, `${head.date}:${have}:${refreshedAt(store)}`, (yields, years) =>
-    KOREA_INDEXES.map((def) => {
+      return h?.latest ? {
+        def, yearEndOf: (y) => h.yearEnd[y] ?? null, latest: h.latest, firstYear: 2008,
+        note: [
+          "China's 10-yr government bond yield isn't available from FRED, so a 2% estimate is used for discounting and the rate-adjusted method is skipped.",
+          "CSI's free data has no price-to-book, so return-on-equity checks are unavailable for China.",
+        ],
+      } : null;
+    }).filter((x): x is SeriesItem => !!x);
+    return { code, mkt: MARKETS.CN, dataKey: `${head.latest.date}:${items.length}`, items };
+  }
+  if (code === "JP") {
+    const latest = getJson<Snapshot>(store, "nk:latest");
+    if (!latest) return null;
+    return {
+      code, mkt: MARKETS.JP, dataKey: latest.date,
+      items: JAPAN_INDEXES.map((def) => ({
+        def, yearEndOf: (y: number) => getJson<Row>(store, `nk:${y}`), latest, firstYear: 2008,
+        note: ["Japan's sector P/E histories aren't published for free, so only the Nikkei 225 is valued. The US-listed EWJ / FLJP funds track broader Japan indexes."],
+      })),
+    };
+  }
+  if (code === "KR") {
+    const head = getJson<Snapshot>(store, `krx:${KOREA_INDEXES[1].code}:latest`);
+    if (!head) return null;
+    const items = KOREA_INDEXES.map((def): SeriesItem | null => {
       const latest = getJson<Snapshot>(store, `krx:${def.code}:latest`);
-      if (!latest) return null;
-      return analyzeTopDown(def, MARKETS.KR, years, (y) => getJson<Row>(store, `krx:${def.code}:${y}`), latest, yields, quotes, []);
-    }));
+      return latest ? { def, yearEndOf: (y) => getJson<Row>(store, `krx:${def.code}:${y}`), latest, firstYear: 2008, note: [] } : null;
+    }).filter((x): x is SeriesItem => !!x);
+    return { code, mkt: MARKETS.KR, dataKey: `${head.date}:${items.length}`, items };
+  }
+  if (code === "HK" || code === "TW" || code === "CA" || code === "AU") {
+    const items = MSCI_INDEXES.filter((d) => d.country === code).map((def): SeriesItem | null => {
+      const w = getJson<WorldPe>(store, `wpe:${def.wpe}`);
+      const px = getJson<PriceHist>(store, `etfp:${def.priceEtf}`);
+      if (!w || !px) return null;
+      const last = wpeLatest(w);
+      const live = quotes?.get(def.priceEtf)?.price ?? null;
+      const latest = last && live ? { date: new Date().toISOString().slice(0, 10), row: [live, last.pe, null, null] as Row } : null;
+      return {
+        def, firstYear: Math.max(2000, Math.floor(w.series[0][0] / 12)),
+        yearEndOf: (y) => (px.ye[y] != null && wpeYearEnd(w, y) != null ? [px.ye[y], wpeYearEnd(w, y), null, null] : null),
+        latest,
+        note: [
+          `P/E history is World PE Ratio's (an independent analytics site) for the MSCI index behind ${def.priceEtf}; index earnings are derived as ETF price ÷ P/E, in USD.`,
+          "No free sector P/E history exists for this market, so only the national index is valued.",
+        ],
+      };
+    }).filter((x): x is SeriesItem => !!x);
+    return items.length ? { code, mkt: MARKETS[code], dataKey: items.map((i) => i.latest?.date ?? "").join(","), items } : null;
+  }
+  if (code === "USX") {
+    const items = INDEXES.map((d): SeriesItem | null => {
+      const ref = EXPERT_REFS[d.id];
+      const w = ref ? getJson<WorldPe>(store, `wpe:${ref.wpe}`) : null;
+      const px = getJson<PriceHist>(store, `etfp:${d.id}`);
+      if (!w || !px) return null;
+      return {
+        def: { id: d.id, name: d.name, kind: d.kind, financial: d.owner === "earnings", blurb: d.blurb },
+        firstYear: Math.max(2000, Math.floor(w.series[0][0] / 12)),
+        yearEndOf: (y) => (px.ye[y] != null && wpeYearEnd(w, y) != null ? [px.ye[y], wpeYearEnd(w, y), null, null] : null),
+        latest: null, note: [],
+      };
+    }).filter((x): x is SeriesItem => !!x);
+    return items.length ? { code: "USX", mkt: MARKETS.USX, dataKey: "", items } : null;
+  }
+  return null;
 }
+
+// ---------------------------------------------------------------- live valuation per market
+// Changes whenever a data refresh completes, so cached results never outlive their inputs.
+const refreshedAt = (store: SectorStore) => getJson<{ refreshedAt: number }>(store, "meta")?.refreshedAt ?? 0;
+const caches = new Map<string, { key: string; at: number; byId: Map<string, SectorAnalysis> }>();
+
+export async function analyzeMarket(store: SectorStore, env: Env, code: string, quotes: Map<string, Quote>): Promise<Map<string, SectorAnalysis> | null> {
+  const ms = marketSeries(store, code, quotes);
+  if (!ms) return null;
+  const mkt = ms.mkt;
+  const yields: Yields = mkt.yieldSeries ? await bondYields(env, mkt.yieldSeries, mkt.yieldFallback) : { now: mkt.yieldFallback, byYear: {}, live: false };
+  // Recompute whenever an input changes (new trading day, data, live yields, quotes).
+  const key = [ms.dataKey, ms.items.length, refreshedAt(store), yields.live ? 1 : 0, quotes.size ? 1 : 0].join(":");
+  const hit = caches.get(code);
+  if (hit && hit.key === key && Date.now() - hit.at < 15 * 60_000) return hit.byId;
+  const lastYear = new Date().getUTCFullYear() - 1;
+  const byId = new Map<string, SectorAnalysis>();
+  for (const it of ms.items) {
+    if (!it.latest) continue;
+    const years = Array.from({ length: lastYear - it.firstYear + 1 }, (_, i) => it.firstYear + i);
+    const a = analyzeTopDown(it.def, mkt, years, it.yearEndOf, it.latest, yields, quotes, it.note);
+    if (a) byId.set(a.id, a);
+  }
+  if (!byId.size) return null;
+  caches.set(code, { key, at: Date.now(), byId });
+  return byId;
+}
+
+export const TOPDOWN_MARKETS = ["IN", "CN", "JP", "KR", "HK", "TW", "CA", "AU"];
 
 // ---------------------------------------------------------------- generic top-down engine
-function analyzeTopDown(
+export function analyzeTopDown(
   def: IndexMeta,
   mkt: MarketCtx,
   years: number[],
