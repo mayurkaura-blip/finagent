@@ -236,3 +236,24 @@ export async function getBacktest(store: SectorStore, env: Env): Promise<{ resul
   return out;
 }
 
+
+// Price ÷ fair value at each past year-end for one index (no look-ahead) — used
+// to replay valuation-aware portfolios (e.g. "Buffett today").
+export async function pvHistory(store: SectorStore, env: Env, code: string, id: string): Promise<Record<number, number>> {
+  const ms = marketSeries(store, code);
+  const it = ms?.items.find((i) => i.def.id === id);
+  if (!ms || !it) return {};
+  const mkt = MARKETS[code];
+  const ys = mkt.yieldSeries ? await bondYields(env, mkt.yieldSeries, mkt.yieldFallback) : { now: mkt.yieldFallback, byYear: {}, live: false };
+  const out: Record<number, number> = {};
+  for (let Y = it.firstYear + 6; Y <= new Date().getUTCFullYear() - 1; Y++) {
+    const now = it.yearEndOf(Y);
+    if (!now?.[1]) continue;
+    const years = Array.from({ length: Y - it.firstYear }, (_, i) => it.firstYear + i);
+    const byYear = Object.fromEntries(Object.entries(ys.byYear).filter(([yy]) => Number(yy) <= Y));
+    const yields: Yields = { now: ys.byYear[Y] ?? mkt.yieldFallback, byYear, live: ys.byYear[Y] != null };
+    const a = analyzeTopDown(it.def, mkt, years, it.yearEndOf, { date: `${Y}-12-31`, row: now }, yields, new Map(), []);
+    if (a?.priceToValue != null) out[Y] = a.priceToValue;
+  }
+  return out;
+}

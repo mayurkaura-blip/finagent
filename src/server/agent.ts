@@ -17,8 +17,9 @@ import { withLiveData } from "./personas";
 import { SECTOR_ENGINE, analyzeAll, indexForSymbol, jobStatus, quoteUniverse, resolveQuotes, runStep, startRefresh, summarize, type Quotes, type SectorAnalysis, type SectorStore, type SectorSummary } from "./sectors";
 import { COUNTRIES, TOPDOWN_MARKETS, analyzeMarket, asiaDataReady, indiaDataReady } from "./world";
 import { applyCrossCheck } from "./crosscheck";
-import { getBacktest } from "./backtest";
+import { getBacktest, pvHistory } from "./backtest";
 import { marketContext, sectorContextFor } from "./sectorContext";
+import { analyzePortfolio, clampAmount, parseHoldings, portfolioToContext, recommended } from "./portfolio";
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), {
@@ -199,6 +200,22 @@ export class StockChatAgent extends Agent<Env> {
       });
       return json({ countries, running: job.running, progress: job.progress, total: job.total, asOf: new Date().toISOString() });
     }
+    // Valuation lookup by fund ticker (recommended ETF or alternative) — used by the portfolio builder.
+    if (parts[0] === "LOOKUP") {
+      const bySymbol: Record<string, { country: string; id: string; name: string; verdict: string; verdictKey: string; priceToValue: number | null; grade: string; buyZone: boolean }> = {};
+      for (const [code, m] of Object.entries(byCountry)) {
+        for (const a of m?.values() ?? []) {
+          const row = { country: code, id: a.id, name: a.name, verdict: a.verdict, verdictKey: a.verdictKey, priceToValue: a.priceToValue, grade: a.quality.grade, buyZone: a.buyZone };
+          for (const s of [a.etf.symbol, ...a.alternatives.map((x) => x.symbol), code === "US" ? a.id : ""]) if (s && s !== "—" && !bySymbol[s]) bySymbol[s] = row;
+        }
+      }
+      return json({ bySymbol });
+    }
+    if (parts[0] === "PVHISTORY") {
+      const [code, id] = [parts[1] ?? "", parts[2] ?? ""];
+      if (!/^[A-Z]{2,3}$/.test(code) || !/^[A-Z0-9_]{1,24}$/.test(id)) return json({ error: "bad request" }, 400);
+      return json({ byYear: await pvHistory(store, this.env, code, id) });
+    }
     const country = COUNTRIES.find((c) => c.code === parts[0]);
     if (!country) return json({ error: `unknown country ${parts[0]}` }, 404);
     const all = byCountry[country.code];
@@ -312,6 +329,7 @@ export class StockChatAgent extends Agent<Env> {
       message: string;
       model?: string;
       market?: { country: string; id?: string }; // Indexes-tab chat scope
+      portfolio?: { holdings: unknown; amount?: unknown; market?: unknown }; // Investment Portfolio chat scope
     };
     const now = Date.now();
     let conversationId = body.conversationId;
@@ -323,9 +341,22 @@ export class StockChatAgent extends Agent<Env> {
     this.sql`UPDATE conversations SET updated_at = ${now} WHERE id = ${conversationId}`;
 
     // Ground the model with live, deterministic data for any detected symbol.
-    const sym = body.market ? null : body.symbol || detectSymbol(body.message);
+    const sym = body.market || body.portfolio ? null : body.symbol || detectSymbol(body.message);
     let dataBlock = "(no specific asset selected — answer generally and invite the user to pick a symbol for live analysis)";
-    if (body.market) {
+    if (body.portfolio) {
+      const mkt = body.portfolio.market === "IN" ? "IN" : "US";
+      const holdings = parseHoldings(body.portfolio.holdings);
+      const amount = clampAmount(Number(body.portfolio.amount));
+      const [mine, rec] = await Promise.all([
+        holdings ? analyzePortfolio(this.env, holdings, amount, mkt).catch(() => null) : Promise.resolve(null),
+        recommended(this.env, mkt, amount).catch(() => null),
+      ]);
+      dataBlock = [
+        mine ? portfolioToContext(mine) : "(the user hasn't built a portfolio yet)",
+        ...(rec?.portfolios ?? []).map((p) => portfolioToContext(p.analysis, `RECOMMENDED: ${p.name} — ${p.author}`)),
+        "Act as an experienced fund manager. Explain using this data; compare the user's portfolio with Dalio's All Weather and Buffett's approaches; never promise returns.",
+      ].join("\n\n");
+    } else if (body.market) {
       const ctx = await marketContext(this.env, String(body.market.country), body.market.id ? String(body.market.id) : undefined).catch(() => null);
       dataBlock = ctx ?? "(the index valuation data for this country is still loading — say so and invite the user to retry shortly)";
     } else if (sym) {

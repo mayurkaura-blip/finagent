@@ -5,6 +5,18 @@ import { searchSymbols, getCryptoFearGreed } from "./market";
 import { analyzeSymbol } from "./analyze";
 import { getSymbolNews } from "./news";
 import { getScorecard, getScreener } from "./fundamentals";
+import { analyzePortfolio, clampAmount, parseHoldings, recommended } from "./portfolio";
+
+// Recommended portfolios are the same for everyone; cache per market + amount.
+const recCache = new Map<string, { at: number; v: unknown }>();
+async function recommendedCached(env: Env, market: "US" | "IN", amount: number) {
+  const key = `${market}:${amount}`;
+  const hit = recCache.get(key);
+  if (hit && Date.now() - hit.at < 30 * 60_000) return hit.v;
+  const v = await recommended(env, market, amount);
+  recCache.set(key, { at: Date.now(), v });
+  return v;
+}
 import { getCleanResult, getCleanScreener } from "./shariah";
 import { getDayTradeSetup, runTimeMachine } from "./daytrader";
 import { getIndiaIndices, getNifty50Movers, getIndiaScreener, indiaMarketStatus } from "./india";
@@ -207,6 +219,17 @@ export default {
       }
 
       // ---- sector & index valuation (shared engine instance) ----
+      if (path === "/api/portfolio/recommended") {
+        const market = url.searchParams.get("market") === "IN" ? "IN" : "US";
+        const amount = clampAmount(Number(url.searchParams.get("amount")));
+        return json(await recommendedCached(env, market, amount));
+      }
+      if (path === "/api/portfolio/analyze" && request.method === "POST") {
+        const body = (await request.json().catch(() => ({}))) as { holdings?: unknown; amount?: unknown; market?: unknown };
+        const holdings = parseHoldings(body.holdings);
+        if (!holdings) return json({ error: "holdings: 1–20 items of { symbol, weight > 0 }" }, 400);
+        return json(await analyzePortfolio(env, holdings, clampAmount(Number(body.amount)), body.market === "IN" ? "IN" : "US"));
+      }
       if (path === "/api/backtest") {
         return request.method === "GET" ? engineRequest(env, path) : json({ error: "not found" }, 404);
       }

@@ -17,6 +17,7 @@ import EarningsCard from "./components/EarningsCard";
 import AnalystCard from "./components/AnalystCard";
 import MacroCard from "./components/MacroCard";
 import MarketView from "./components/MarketView";
+import PortfolioView from "./components/PortfolioView";
 import ChatPanel from "./components/ChatPanel";
 import Sidebar from "./components/Sidebar";
 
@@ -28,7 +29,7 @@ interface Msg {
 export default function App() {
   const [gated, setGated] = useState<boolean>(() => localStorage.getItem("finagent_ok") === "1");
 
-  const [view, setView] = useState<"chat" | "picks" | "sectors" | "clean" | "india">("chat");
+  const [view, setView] = useState<"chat" | "picks" | "sectors" | "portfolio" | "clean" | "india">("chat");
   const [symbol, setSymbol] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [analysisLoading, setAnalysisLoading] = useState(false);
@@ -256,6 +257,12 @@ export default function App() {
             🌍 Indexes
           </button>
           <button
+            onClick={() => setView("portfolio")}
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold transition whitespace-nowrap ${view === "portfolio" ? "bg-white/10 text-white" : "text-slate-400 hover:text-slate-200"}`}
+          >
+            💼 Investment Portfolio
+          </button>
+          <button
             onClick={() => setView("clean")}
             className={`px-3 py-1.5 rounded-md text-xs font-semibold transition ${view === "clean" ? "bg-white/10 text-white" : "text-slate-400 hover:text-slate-200"}`}
           >
@@ -302,6 +309,8 @@ export default function App() {
           </main>
         ) : view === "sectors" ? (
           <MarketView />
+        ) : view === "portfolio" ? (
+          <PortfolioView />
         ) : view === "clean" ? (
           <main className="flex-1 min-w-0 overflow-y-auto">
             <CleanPicks onSelect={selectSymbol} />

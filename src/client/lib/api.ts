@@ -302,6 +302,29 @@ export interface SectorAnalysis {
   disclaimer: string;
 }
 export interface SearchHit { symbol: string; name: string; assetType: string }
+
+// ---- Investment Portfolio
+export interface PfHolding { symbol: string; weight: number; role?: string; why?: string }
+export interface PfMetrics {
+  start: string; end: string; years: number; cagr: number; vol: number; sharpe: number | null; maxDD: number; maxDDPeriod: string;
+  worstYear: { year: number; r: number }; bestYear: { year: number; r: number }; worst12m: number;
+  stress: { label: string; r: number | null }[]; yearly: { year: number; r: number }[]; growth: { year: number; value: number }[];
+}
+export interface PfAnalysis {
+  market: "US" | "IN"; base: string; amount: number;
+  holdings: {
+    symbol: string; name: string; weight: number; amount: number; price: number | null; units: number | null; expenseRatio: number | null;
+    assetClass: string; classLabel: string; role?: string; why?: string; riskShare: number | null;
+    lens: { kind: "index" | "stock" | "none"; verdict?: string; verdictKey?: string; detail?: string; grade?: string; buyZone?: boolean };
+  }[];
+  weightedFee: number | null; backtest: PfMetrics | null; benchmarks: { name: string; metrics: PfMetrics }[];
+  seasons: { name: string; share: number }[]; seasonBalance: number | null;
+  insights: { level: "good" | "warn" | "info"; text: string }[]; notes: string[]; disclaimer: string;
+}
+export interface PfTemplate {
+  id: "all-weather" | "buffett-rule" | "buffett-today"; name: string; author: string; tagline: string;
+  philosophy: string[]; rules: string[]; holdings: PfHolding[]; analysis: PfAnalysis;
+}
 export interface FearGreed { value: number; classification: string; asOf: string; market: string; source: string }
 export interface Conversation { id: string; title: string; created_at: number; updated_at: number }
 export interface WatchRow {
@@ -337,6 +360,10 @@ export const api = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ token }),
     }),
+  portfolioRecommended: (market: "US" | "IN", amount: number) =>
+    j<{ market: string; amount: number; portfolios: PfTemplate[]; asOf: string }>(`/api/portfolio/recommended?market=${market}&amount=${amount}`),
+  portfolioAnalyze: (body: { holdings: { symbol: string; weight: number }[]; amount: number; market: "US" | "IN" }) =>
+    j<PfAnalysis>("/api/portfolio/analyze", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
   search: (q: string) => j<{ results: SearchHit[] }>(`/api/search?q=${encodeURIComponent(q)}`),
   analyze: (symbol: string) => j<Analysis>(`/api/analyze?symbol=${encodeURIComponent(symbol)}`),
   fearGreed: () => j<FearGreed>("/api/fear-greed"),
@@ -394,7 +421,11 @@ export const api = {
 
 // Streaming chat. Calls onDelta with each text chunk; resolves with conversationId.
 export async function streamChat(
-  body: { conversationId?: string; symbol?: string; message: string; model?: string; market?: { country: string; id?: string } },
+  body: {
+    conversationId?: string; symbol?: string; message: string; model?: string;
+    market?: { country: string; id?: string };
+    portfolio?: { holdings: { symbol: string; weight: number }[]; amount: number; market: "US" | "IN" };
+  },
   onDelta: (full: string) => void,
 ): Promise<string | null> {
   const res = await fetch("/api/chat", {
