@@ -267,7 +267,7 @@ function CountryView({ code, onBack }: { code: string; onBack: () => void }) {
               <p className="text-[10px] text-slate-600 mt-3 leading-relaxed">
                 Ranked from cheapest to most expensive versus estimated fair value.{" "}
                 {code === "US"
-                  ? "Fundamentals: SEC EDGAR filings of each index’s current members (back-cast, so history has survivorship bias); prices: Yahoo Finance; holdings: State Street SPDR files."
+                  ? "Current earnings & quality: SEC EDGAR filings of each index’s current members; historical P/E & earnings trend: index-level data from World PE Ratio (actual past members, no survivorship bias), rescaled to our earnings basis; prices: Yahoo Finance; holdings: State Street SPDR files."
                   : `Valuation history: ${list?.country.source ?? "official index P/E"} — taken at each year-end.`}{" "}
                 Bond yields: FRED. Educational only — not financial advice.
               </p>
@@ -486,7 +486,7 @@ function IndexDetail({ a }: { a: SectorAnalysis }) {
       <p className="text-[10px] text-slate-600 leading-relaxed px-1">
         {a.method ? `${a.method}. ` : ""}
         {a.unit === "aggregate"
-          ? `${a.constituents} companies · ${Math.round(a.coverage * 100)}% of index weight with usable data · holdings as of ${a.holdingsAsOf} · fundamentals through ${a.dataAsOf.fundamentalsThrough} + trailing 12 months. History uses today's members (survivorship bias). `
+          ? `${a.constituents} companies · ${Math.round(a.coverage * 100)}% of index weight with usable data · holdings as of ${a.holdingsAsOf} · fundamentals through ${a.dataAsOf.fundamentalsThrough} + trailing 12 months. ${a.anchor?.source === "world-pe" ? "Historical P/E and earnings trend use index-level data (actual past members) to avoid survivorship bias. " : "History uses today's members (survivorship bias). "}`
           : `Index data as of ${a.dataAsOf.prices}. `}
         {a.disclaimer}
       </p>
@@ -587,7 +587,11 @@ function PeHistory({ a }: { a: SectorAnalysis }) {
   return (
     <div className="card p-4">
       <h3 className="text-sm font-semibold mb-1">📈 P/E history (10 years)</h3>
-      <div className="text-[11px] text-slate-500 mb-3">{a.unit === "index" ? "Official index P/E at each year-end." : "Year-end market value ÷ that year’s earnings."} Dashed line = 10-yr median.</div>
+      <div className="text-[11px] text-slate-500 mb-3">
+        {a.unit === "index" ? "Official index P/E at each year-end." : a.anchor?.source === "world-pe"
+          ? `The index's actual year-end P/E (World PE Ratio, real historical members), rescaled ×${a.anchor.scale} to our earnings basis. A company-by-company back-cast would give a median of ${a.anchor.bottomUpMedian}, inflated by survivorship bias.`
+          : "Year-end market value ÷ that year’s earnings."} Dashed line = 10-yr median.
+      </div>
       <div className="relative" style={{ height: H + 16 }}>
         {a.stats.medianPE != null && (
           <div className="absolute left-0 right-0 border-t border-dashed border-sky-400/60" style={{ top: H - (a.stats.medianPE / max) * H }}>

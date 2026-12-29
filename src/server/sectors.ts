@@ -21,7 +21,7 @@ import { yahooFetch } from "./market";
 import { yahooAuthed } from "./earnings";
 import { readXlsx } from "./xlsx";
 import { INDIA_INDEXES, NSE_SWITCH, fetchDay, fetchNseLatest, fetchNseYearEnd } from "./nse";
-import { WPE_PATHS, fetchDamodaranErp, fetchWorldPe } from "./experts";
+import { EXPERT_REFS, WPE_PATHS, fetchDamodaranErp, fetchWorldPe, wpeLatest, wpeYearEnd, type WorldPe } from "./experts";
 import { CHINA_INDEXES, JAPAN_INDEXES, KOREA_INDEXES, fetchCsi, fetchKrxLatest, fetchKrxYearEnd, fetchNikkeiLatest, fetchNikkeiYearEnd } from "./asia";
 import { DISCLAIMER } from "./types";
 import type { Env } from "./types";
@@ -549,7 +549,10 @@ export function robustTrend(pts: [number, number][]): { a: number; b: number; r2
 
 // ---------------------------------------------------------------- analysis types
 export interface EtfInfo { symbol: string; name: string; price: number | null; expenseRatio: number | null; aum: number | null; dollarVolume: number | null; recommended: boolean; currency?: string }
-export interface HistoryRow { year: number; pe: number | null; earnings: number | null; growth: number | null; earningsIndex: number | null; coverage: number; y10: number | null }
+export interface HistoryRow {
+  year: number; pe: number | null; earnings: number | null; growth: number | null; earningsIndex: number | null; coverage: number; y10: number | null;
+  peBottomUp?: number | null; // company-by-company back-cast P/E (survivorship-biased), kept for reference
+}
 export interface FairMethod { key: string; label: string; value: number; impliedPE: number; detail: string }
 export interface QualityCheck { label: string; status: "pass" | "partial" | "fail"; detail: string }
 export type VerdictKey = "deep-value" | "undervalued" | "fair" | "overvalued" | "very-overvalued" | "unknown";
@@ -565,6 +568,7 @@ export interface SectorAnalysis {
   fairIndexLevel?: number | null;
   bondLabel?: string; // e.g. "India 10-yr G-Sec"
   crossCheck?: import("./crosscheck").CrossCheck; // independent expert verification
+  anchor?: { source: "bottom-up" | "world-pe"; scale: number | null; bottomUpMedian: number | null; trendSource: "bottom-up" | "index-level" };
   track?: { year: number; pv: number; verdictKey: VerdictKey; r3: number | null; r5: number | null }[]; // backtested past calls
   kind: "broad" | "sector";
   blurb: string;
@@ -627,7 +631,12 @@ export async function analyzeAll(store: SectorStore, env: Env, provided: Quotes 
   for (const def of INDEXES) {
     const h = getJson<Holdings>(store, `h:${def.id}`);
     if (!h) continue;
-    byId.set(def.id, analyzeIndex(def, h, companies, ciks, quotes, rates, years, meta, nonFcf, pricesAt));
+    const ref = EXPERT_REFS[def.id];
+    const indexLevel = {
+      wpe: ref ? getJson<WorldPe>(store, `wpe:${ref.wpe}`) : null,
+      px: getJson<PriceHist>(store, `etfp:${def.id}`),
+    };
+    byId.set(def.id, analyzeIndex(def, h, companies, ciks, quotes, rates, years, meta, nonFcf, pricesAt, indexLevel));
   }
   computed = { key: String(meta.refreshedAt), at: Date.now(), byId };
   return byId;
@@ -644,6 +653,7 @@ function analyzeIndex(
   meta: Meta,
   nonFcf: Set<number>,
   pricesAt: number,
+  indexLevel: { wpe: WorldPe | null; px: PriceHist | null },
 ): SectorAnalysis {
   const last = meta.lastYear;
   // Constituents (share classes merged) with their index weight.
@@ -724,19 +734,49 @@ function analyzeIndex(
   const ttmLink = linkRatio((c) => E(c, last), ETtm);
   const ttmGrowth = ttmLink.s0 > 0 ? ttmLink.s1 / ttmLink.s0 - 1 : null;
 
+  // ---- survivorship-free P/E history
+  // Back-casting today's members inflates past P/Es (today's winners earned
+  // less back then). World PE Ratio's index-level P/E reflects the actual
+  // members at each date; rescale it by today's ratio of our P/E to theirs so
+  // earnings-definition differences (GAAP vs adjusted, weighting) cancel out.
+  const bottomUpMedian = median(history.slice(-10).map((r) => r.pe).filter((x): x is number => x != null));
+  let anchorScale: number | null = null;
+  const wpeRef = indexLevel.wpe;
+  const theirNow = wpeRef ? wpeLatest(wpeRef)?.pe ?? null : null;
+  if (wpeRef && theirNow && current && def.basis !== "ffo") {
+    const sc = current.pe / theirNow;
+    if (sc >= 0.7 && sc <= 1.45) {
+      anchorScale = sc;
+      for (const row of history) {
+        row.peBottomUp = row.pe;
+        const theirs = wpeYearEnd(wpeRef, row.year);
+        if (theirs != null) row.pe = round(theirs * sc, 1);
+      }
+    }
+  }
+
   // ---- P/E statistics over the last 10 year-ends
   const peHist = history.slice(-10).map((r) => r.pe).filter((x): x is number => x != null);
   const medianPE = median(peHist);
   const pePercentile = current && peHist.length ? peHist.filter((p) => p <= current.pe).length / peHist.length : null;
 
   // ---- earnings trend (log-linear fit of the chain index)
-  const idxPts = history.slice(-11).filter((r) => r.earningsIndex != null).map((r) => [r.year, Math.log(r.earningsIndex!)] as [number, number]);
+  // Index-level earnings (ETF price ÷ index P/E) when available — free of the
+  // survivorship bias that inflates same-company growth of today's members.
+  const px = indexLevel.px;
+  const lvlE = (y: number) => {
+    const pe = wpeRef ? wpeYearEnd(wpeRef, y) : null;
+    return anchorScale != null && px?.ye[y] && pe ? px.ye[y] / pe : null;
+  };
+  const lvlPts = history.slice(-11).map((r) => [r.year, lvlE(r.year)] as [number, number | null]).filter((p): p is [number, number] => p[1] != null && p[1] > 0).map(([y, e]) => [y, Math.log(e)] as [number, number]);
+  const useLevel = lvlPts.length >= 8;
+  const idxPts = useLevel ? lvlPts : history.slice(-11).filter((r) => r.earningsIndex != null).map((r) => [r.year, Math.log(r.earningsIndex!)] as [number, number]);
   const fit = robustTrend(idxPts);
   const trendGrowth = fit ? Math.exp(fit.b) - 1 : null;
   const lastRow = history[history.length - 1];
   // Point-to-point CAGR over the decade, using 3-yr averages at each end so a
   // single peak/trough year can't dominate.
-  const avgIdx = (rows: HistoryRow[]) => mean(rows.map((r) => r.earningsIndex).filter((x): x is number => x != null));
+  const avgIdx = (rows: HistoryRow[]) => mean(rows.map((r) => (useLevel ? lvlE(r.year) : r.earningsIndex)).filter((x): x is number => x != null && x > 0));
   const endAvg = avgIdx(history.slice(-3)), startAvg = avgIdx(history.slice(-13, -10));
   const cagr10 = endAvg && startAvg ? (endAvg / startAvg) ** (1 / 10) - 1 : null;
   const yearFrac = clamp((Date.now() - Date.UTC(last, 11, 31)) / (365.25 * 86_400_000), 0, 1);
@@ -746,7 +786,12 @@ function analyzeIndex(
     const l = linkRatio((c) => E(c, ref!.year), ETtm);
     if (l.s0 > 0 && l.s1 > 0) idxTtm = ref.index * (l.s1 / l.s0);
   }
-  const vsTrend = fit && idxTtm ? idxTtm / Math.exp(fit.a + fit.b * (last + yearFrac)) : null;
+  // Where today's earnings sit vs trend, on the same basis as the trend fit.
+  const pxNow = quotes.get(def.id)?.price ?? null;
+  const lvlNow = useLevel && pxNow && theirNow ? pxNow / theirNow : null;
+  const vsTrend = !fit ? null
+    : useLevel ? (lvlNow ? lvlNow / Math.exp(fit.a + fit.b * (last + yearFrac)) : null)
+    : idxTtm ? idxTtm / Math.exp(fit.a + fit.b * (last + yearFrac)) : null;
 
   // ---- normalized ("fair") earnings
   let fairEarnings: SectorAnalysis["fairEarnings"] = null;
@@ -761,7 +806,7 @@ function analyzeIndex(
       const w = clamp(fit.r2, 0.25, 0.75);
       normalized = w * current.earningsTTM + (1 - w) * trendE;
       const pos = Math.abs(vsTrend - 1) < 0.05 ? "in line with" : `${pct(Math.abs(vsTrend - 1), 0)} ${vsTrend > 1 ? "above" : "below"}`;
-      rule = `Trailing earnings are ${pos} their 10-yr trend. Fair earnings = ${pct(w, 0)} current + ${pct(1 - w, 0)} trend — the weighting follows how steady this index's earnings have been (trend fit R² ${fit.r2.toFixed(2)}), so cyclical peaks and troughs are smoothed while steady growers keep more of today's earnings.`;
+      rule = `Trailing earnings are ${pos} their 10-yr trend${useLevel ? " (measured on the index's actual historical earnings, free of survivorship bias)" : ""}. Fair earnings = ${pct(w, 0)} current + ${pct(1 - w, 0)} trend — the weighting follows how steady this index's earnings have been (trend fit R² ${fit.r2.toFixed(2)}), so cyclical peaks and troughs are smoothed while steady growers keep more of today's earnings.`;
     }
     fairEarnings = { ttm: current.earningsTTM, trend: trendE, normalized, vsTrend: round(vsTrend, 3), rule };
   }
@@ -783,7 +828,9 @@ function analyzeIndex(
     if (medianPE) {
       methods.push({
         key: "multiple", label: "Historical multiple", value: En * medianPE, impliedPE: medianPE,
-        detail: `Normalized earnings × 10-yr median P/E of ${medianPE.toFixed(1)}.`,
+        detail: anchorScale != null
+          ? `Normalized earnings × 10-yr median P/E of ${medianPE.toFixed(1)} — the index's actual historical P/E (World PE Ratio), rescaled ×${anchorScale.toFixed(2)} to our earnings basis. The company-by-company back-cast gave ${bottomUpMedian?.toFixed(1) ?? "n/a"}, inflated by survivorship bias.`
+          : `Normalized earnings × 10-yr median P/E of ${medianPE.toFixed(1)}.`,
       });
     }
     const ownerRatio = def.owner === "fcf" ? clamp(cashConversion ?? 0.85, 0.6, 1) : 1;
@@ -901,6 +948,7 @@ function analyzeIndex(
   return {
     id: def.id, name: def.name, kind: def.kind, blurb: def.blurb,
     country: "US", currency: "USD", unit: "aggregate", method: "Bottom-up: SEC filings of every member (12 yrs)",
+    anchor: { source: anchorScale != null ? "world-pe" : "bottom-up", scale: round(anchorScale, 3), bottomUpMedian: round(bottomUpMedian, 1), trendSource: useLevel ? "index-level" : "bottom-up" },
     etf, alternatives: def.alts.map((s) => etfInfo(s, false)),
     constituents: weightByCik.size,
     coverage: round(covNow, 2) ?? 0,

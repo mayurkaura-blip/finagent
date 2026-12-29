@@ -280,6 +280,7 @@ export interface MarketList { country: CountryRef; status: "building" | "refresh
 export interface SectorAnalysis {
   id: string; name: string; kind: "broad" | "sector"; blurb: string;
   country?: string; currency?: string; unit?: "aggregate" | "index"; method?: string; indexLevel?: number | null; fairIndexLevel?: number | null; bondLabel?: string;
+  anchor?: { source: "bottom-up" | "world-pe"; scale: number | null; bottomUpMedian: number | null; trendSource: "bottom-up" | "index-level" };
   crossCheck?: CrossCheck; track?: { year: number; pv: number; verdictKey: VerdictKey; r3: number | null; r5: number | null }[];
   etf: EtfInfo; alternatives: EtfInfo[]; constituents: number; coverage: number; holdingsAsOf: string;
   current: { marketCap: number; earningsTTM: number; pe: number; earningsYield: number } | null;

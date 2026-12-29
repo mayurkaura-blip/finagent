@@ -51,6 +51,9 @@ export function applyCrossCheck(a: SectorAnalysis, store: SectorStore, quotes: M
   const sameData = ref?.note.startsWith("same data");
   const sameIndex = ref?.note.startsWith("same");
   const tol = sameIndex ? [0.15, 0.3] : [0.25, 0.5]; // looser for comparable-but-different indexes
+  // Different earnings definitions (e.g. REITs on FFO vs net income) make P/E gaps expected, not errors.
+  const basisDiffers = !!ref?.note.includes("FFO");
+  const grade = (d: number, t: number[]): XCheck["status"] => (basisDiffers ? "info" : Math.abs(d) <= t[0] ? "agree" : Math.abs(d) <= t[1] ? "minor" : "differs");
 
   if (w && a.current && !sameData) {
     const lw = wpeLatest(w);
@@ -58,7 +61,7 @@ export function applyCrossCheck(a: SectorAnalysis, store: SectorStore, quotes: M
       const d = pctDiff(a.current.pe, lw.pe);
       checks.push({
         source: `World PE Ratio${w.etf ? ` (${w.etf})` : ""}`, metric: "Current P/E", ours: a.current.pe.toFixed(1), theirs: lw.pe.toFixed(1), diff: d,
-        status: Math.abs(d) <= tol[0] ? "agree" : Math.abs(d) <= tol[1] ? "minor" : "differs", note: ref!.note,
+        status: grade(d, tol), note: ref!.note,
       });
     }
     const avg10 = wpeAverage(w, 10);
@@ -66,10 +69,13 @@ export function applyCrossCheck(a: SectorAnalysis, store: SectorStore, quotes: M
       // Compare like with like: both measures resist outlier years (our median of
       // year-end P/Es vs their outlier-trimmed average of monthly P/Es).
       const d = pctDiff(a.stats.medianPE, avg10);
+      const derived = a.anchor?.source === "world-pe";
       checks.push({
         source: "World PE Ratio", metric: "10-yr typical P/E", ours: a.stats.medianPE.toFixed(1), theirs: avg10.toFixed(1), diff: d,
-        status: Math.abs(d) <= tol[0] ? "agree" : Math.abs(d) <= tol[1] ? "minor" : "differs",
-        note: "ours = median of year-end P/Es (the anchor our valuation uses); theirs = average of monthly P/Es",
+        status: derived ? "info" : grade(d, tol),
+        note: derived
+          ? `not independent: our anchor now uses this history (rescaled ×${a.anchor!.scale}); the company back-cast median was ${a.anchor!.bottomUpMedian}`
+          : "ours = median of year-end P/Es (the anchor our valuation uses); theirs = average of monthly P/Es",
       });
     }
   }
@@ -88,8 +94,8 @@ export function applyCrossCheck(a: SectorAnalysis, store: SectorStore, quotes: M
     const d = pctDiff(a.current.pe, etfPe);
     checks.push({
       source: `Yahoo Finance (${a.etf.symbol} holdings)`, metric: "Current P/E", ours: a.current.pe.toFixed(1), theirs: etfPe.toFixed(1), diff: d,
-      status: Math.abs(d) <= 0.15 ? "agree" : Math.abs(d) <= 0.3 ? "minor" : "differs",
-      note: "Yahoo averages the ETF's holdings; small gaps come from weighting and earnings timing",
+      status: grade(d, [0.15, 0.3]),
+      note: basisDiffers ? "Yahoo uses net income; ours uses FFO for REITs, so a gap is expected" : "Yahoo averages the ETF's holdings; small gaps come from weighting and earnings timing",
     });
   }
   const erp = getJson<DamodaranErp>(store, "erp:damodaran");
