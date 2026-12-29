@@ -151,7 +151,10 @@ export class StockChatAgent extends Agent<Env> {
     return a ? json(a) : json({ error: `unknown index ${id}` }, 404);
   }
 
-  // World → country → index drill-down. US = bottom-up SEC engine; India = NSE
+  // Bump when a release adds data sources that need a one-off rebuild.
+const MARKETS_DATA_VERSION = "2026-12-backtest-xcheck";
+
+// World → country → index drill-down. US = bottom-up SEC engine; India = NSE
   // official P/E history; other countries are listed as coming soon.
   private async handleMarkets(store: SectorStore, path: string, provided: Quotes | null): Promise<Response> {
     const parts = path.split("/").filter(Boolean).slice(2).map((p) => decodeURIComponent(p).toUpperCase()); // [code?, id?]
@@ -164,9 +167,11 @@ export class StockChatAgent extends Agent<Env> {
     // Build missing data in the background — at most once every 6 hours, so a
     // persistently unreachable source can't trigger refresh loops.
     if ((!us || !indiaDataReady(store) || !asiaDataReady(store)) && !jobStatus(store).running) {
-      const tried = Number(store.get("markets:kicked") ?? 0);
+      // Keyed by data version: a release that adds new sources rebuilds once right away.
+      const kickKey = `markets:kicked:${MARKETS_DATA_VERSION}`;
+      const tried = Number(store.get(kickKey) ?? 0);
       if (!us || Date.now() - tried > 6 * 3600_000) {
-        store.set("markets:kicked", String(Date.now()));
+        store.set(kickKey, String(Date.now()));
         await this.kickSectorRefresh();
       }
     }
