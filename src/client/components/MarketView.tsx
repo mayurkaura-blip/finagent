@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
-import { api, type CountryCard, type EtfInfo, type MarketList, type SectorAnalysis, type SectorSummary, type VerdictKey } from "../lib/api";
+import { useEffect, useRef, useState } from "react";
+import { api, streamChat, type CountryCard, type EtfInfo, type MarketList, type SectorAnalysis, type SectorSummary, type VerdictKey } from "../lib/api";
 import { bigUSD, checkColor, fmt, gradeColor } from "../lib/format";
+import { Bubble } from "./ChatPanel";
 
 const verdictColor: Record<VerdictKey, string> = {
   "deep-value": "#34d399",
@@ -20,11 +21,13 @@ const perUnit = (pv: number | null, ccy = "USD") =>
 const unitOf = (ccy = "USD") => `${SYM[ccy] ?? ""}1`;
 // Values are aggregate dollars (US bottom-up) or index points (top-down).
 const val = (a: SectorAnalysis, v: number | null | undefined) =>
-  v == null || !isFinite(v) ? "—" : a.unit === "index" ? `${Math.round(v).toLocaleString("en-IN")}` : bigUSD(v);
+  v == null || !isFinite(v) ? "—" : a.unit === "index" ? (Math.abs(v) < 100 ? v.toFixed(1) : Math.round(v).toLocaleString(a.currency === "INR" ? "en-IN" : "en-US")) : bigUSD(v);
 const ccyAmt = (v: number | null | undefined, ccy = "USD") => {
   if (v == null || !isFinite(v)) return "—";
   if (ccy === "INR") return v >= 1e7 ? `₹${(v / 1e7).toFixed(0)} Cr` : `₹${fmt(v)}`;
-  return ccy === "USD" ? bigUSD(v) : `${SYM[ccy] ?? ""}${fmt(v)}`;
+  if (ccy === "USD") return bigUSD(v);
+  const s = SYM[ccy] ?? "";
+  return v >= 1e12 ? `${s}${(v / 1e12).toFixed(1)}T` : v >= 1e9 ? `${s}${(v / 1e9).toFixed(1)}B` : v >= 1e6 ? `${s}${(v / 1e6).toFixed(0)}M` : `${s}${fmt(v)}`;
 };
 
 // "Indexes" tab: world overview → country → every index & sector in that
@@ -72,8 +75,8 @@ function WorldView({ onOpen }: { onOpen: (code: string) => void }) {
           </div>
         )}
         <p className="text-[10px] text-slate-600 mt-4 leading-relaxed">
-          US: bottom-up from SEC filings of every member (12 yrs). India: NSE&rsquo;s official index P/E, P/B and dividend-yield history (since 2014).
-          Bond yields: FRED. Other markets are being added. Educational only — not financial advice.
+          US: bottom-up from SEC filings of every member (12 yrs). India, China, Japan and South Korea: each index provider&rsquo;s official P/E history
+          (NSE, CSI, Nikkei, KRX) since 2014. Bond yields: FRED. More markets are being added. Educational only — not financial advice.
         </p>
       </div>
     </main>
@@ -195,11 +198,12 @@ function CountryView({ code, onBack }: { code: string; onBack: () => void }) {
               <Cheapest rows={rows} ccy={ccy} onSelect={setSelected} />
               <IndexTable title="Broad market indexes" rows={broad} ccy={ccy} selected={selected} onSelect={setSelected} />
               <IndexTable title="Sectors" rows={sectors} ccy={ccy} selected={selected} onSelect={setSelected} />
+              {list && <MarketChat code={code} countryName={list.country.name} selected={rows.find((r) => r.id === selected) ?? null} benchmark={benchmark?.name ?? null} />}
               <p className="text-[10px] text-slate-600 mt-3 leading-relaxed">
                 Ranked from cheapest to most expensive versus estimated fair value.{" "}
                 {code === "US"
                   ? "Fundamentals: SEC EDGAR filings of each index’s current members (back-cast, so history has survivorship bias); prices: Yahoo Finance; holdings: State Street SPDR files."
-                  : "Valuation history: NSE’s official index P/E, P/B and dividend yield at each year-end."}{" "}
+                  : `Valuation history: ${list?.country.source ?? "official index P/E"} — taken at each year-end.`}{" "}
                 Bond yields: FRED. Educational only — not financial advice.
               </p>
             </>
@@ -216,6 +220,86 @@ function CountryView({ code, onBack }: { code: string; onBack: () => void }) {
           <div className="card p-6 text-center text-sm text-slate-400">Select an index to see its valuation.</div>
         )}
       </section>
+    </div>
+  );
+}
+
+// Chat scoped to the country on screen: the agent is grounded on every index in
+// this country plus the full breakdown of the selected one.
+function MarketChat({ code, countryName, selected, benchmark }: { code: string; countryName: string; selected: SectorSummary | null; benchmark: string | null }) {
+  const [messages, setMessages] = useState<{ role: string; content: string }[]>([]);
+  const [streaming, setStreaming] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [input, setInput] = useState("");
+  const [convId, setConvId] = useState<string | null>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => { setMessages([]); setConvId(null); }, [code]);
+  useEffect(() => { endRef.current?.scrollIntoView({ block: "nearest" }); }, [messages, streaming]);
+
+  const ask = async (text: string) => {
+    const q = text.trim();
+    if (!q || busy) return;
+    setInput("");
+    setBusy(true);
+    setMessages((m) => [...m, { role: "user", content: q }]);
+    setStreaming("");
+    try {
+      const id = await streamChat({ conversationId: convId ?? undefined, message: q, market: { country: code, id: selected?.id } }, (full) => setStreaming(full));
+      setStreaming((final) => {
+        setMessages((m) => [...m, { role: "assistant", content: final || "(no answer)" }]);
+        return "";
+      });
+      if (id) setConvId(id);
+    } catch {
+      setMessages((m) => [...m, { role: "assistant", content: "Sorry — couldn't reach the agent. Please try again." }]);
+      setStreaming("");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sel = selected?.name;
+  const prompts = [
+    `Which ${countryName} index or sector is the best value right now, and why?`,
+    sel ? `Would Warren Buffett buy ${sel} today?` : null,
+    sel && benchmark && sel !== benchmark ? `Compare ${sel} with the ${benchmark}.` : null,
+    sel ? `What are the biggest risks in ${sel}'s valuation?` : null,
+    `Explain these valuations simply for a long-term investor.`,
+  ].filter((p): p is string => !!p);
+
+  return (
+    <div className="card p-4 mt-5">
+      <div className="flex items-center justify-between mb-1">
+        <h3 className="text-sm font-semibold">💬 Ask about {countryName}</h3>
+        {sel && <span className="text-[10px] text-slate-500">focused on {sel}</span>}
+      </div>
+      <p className="text-[11px] text-slate-500 mb-3">Answers use the valuation data on this page — every index here plus the full breakdown of the selected one.</p>
+      {messages.length > 0 && (
+        <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1 mb-3">
+          {messages.map((m, i) => <Bubble key={i} role={m.role} content={m.content} />)}
+          {busy && <Bubble role="assistant" content={streaming || "Thinking…"} streaming />}
+          <div ref={endRef} />
+        </div>
+      )}
+      {messages.length === 0 && (
+        <div className="flex flex-wrap gap-1.5 mb-3">
+          {prompts.map((p) => (
+            <button key={p} onClick={() => ask(p)} disabled={busy}
+              className="text-[11px] px-2.5 py-1 rounded-full bg-white/5 border border-white/10 hover:bg-white/10 transition text-left">
+              {p}
+            </button>
+          ))}
+        </div>
+      )}
+      <form onSubmit={(e) => { e.preventDefault(); ask(input); }} className="flex gap-2">
+        <input value={input} onChange={(e) => setInput(e.target.value)} disabled={busy}
+          placeholder={sel ? `Ask about ${sel} or any ${countryName} index…` : `Ask about ${countryName}'s indexes…`}
+          className="flex-1 bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm outline-none focus:border-sky-400/50" />
+        <button type="submit" disabled={busy || !input.trim()}
+          className="px-3 rounded-lg bg-sky-500/80 hover:bg-sky-500 disabled:opacity-40 text-sm font-semibold">Ask</button>
+      </form>
+      <p className="text-[10px] text-slate-600 mt-2">Educational only — not financial advice.</p>
     </div>
   );
 }
@@ -400,8 +484,8 @@ function VerdictCard({ a, vc }: { a: SectorAnalysis; vc: string }) {
         )}
         {a.etfFairPrice != null && a.etf.price != null && (
           <>
-            <Stat label={`${a.etf.symbol.replace(/\.NS$/, "")} price`} value={`${SYM[ccy] ?? ""}${fmt(a.etf.price)}`} />
-            <Stat label="Fair-value equivalent" value={`${SYM[ccy] ?? ""}${fmt(a.etfFairPrice)}`} color={vc} />
+            <Stat label={`${a.etf.symbol.replace(/\.NS$/, "")} price`} value={`${SYM[a.etf.currency ?? ccy] ?? ""}${fmt(a.etf.price)}`} />
+            <Stat label="Fair-value equivalent" value={`${SYM[a.etf.currency ?? ccy] ?? ""}${fmt(a.etfFairPrice)}`} color={vc} />
           </>
         )}
       </div>
@@ -546,7 +630,7 @@ function FairValueCard({ a }: { a: SectorAnalysis }) {
   const fv = a.fairValue;
   if (!fv) return null;
   const isIdx = a.unit === "index";
-  const bond = a.country === "IN" ? "India 10-yr G-Sec" : "10-yr Treasury";
+  const bond = a.bondLabel ?? "10-yr Treasury";
   return (
     <div className="card p-4">
       <h3 className="text-sm font-semibold mb-1">⚖️ Fair value of the index</h3>
@@ -612,8 +696,8 @@ function EtfCard({ a }: { a: SectorAnalysis }) {
         {e.recommended && <span className="ml-1.5 text-[9px] px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold">PICK</span>}
       </td>
       <td className="text-right">{e.expenseRatio != null ? `${e.expenseRatio}%` : "—"}</td>
-      <td className="text-right">{ccyAmt(e.aum, ccy)}</td>
-      <td className="text-right">{ccyAmt(e.dollarVolume, ccy)}</td>
+      <td className="text-right">{ccyAmt(e.aum, e.currency ?? ccy)}</td>
+      <td className="text-right">{ccyAmt(e.dollarVolume, e.currency ?? ccy)}</td>
     </tr>
   );
   return (
@@ -621,7 +705,7 @@ function EtfCard({ a }: { a: SectorAnalysis }) {
       <h3 className="text-sm font-semibold mb-1">🧺 How to own it</h3>
       {list.length ? (
         <>
-          <div className="text-[11px] text-slate-500 mb-2">Recommended: the lowest-cost fund with deep liquidity{a.country === "IN" ? " (NSE-listed, in rupees)" : ""}.</div>
+          <div className="text-[11px] text-slate-500 mb-2">Recommended: the lowest-cost fund with deep liquidity{a.country && a.country !== "US" ? ". Local listings trade in local currency; US-listed funds trade in dollars" : ""}.</div>
           <table className="w-full text-[11px] tabular-nums">
             <thead><tr className="text-slate-500"><th className="text-left font-medium">ETF</th><th className="text-right font-medium">Fee</th><th className="text-right font-medium">Assets</th><th className="text-right font-medium">Traded/day</th></tr></thead>
             <tbody>{list.map(row)}</tbody>

@@ -2,7 +2,7 @@
 // instance) from the Worker, MCP tools, and per-user agents' chat grounding.
 
 import { getAgentByName } from "agents";
-import { INDEXES, SECTOR_ENGINE, fetchQuotes, indexForSymbol, sectorToContext, type IndexDef, type SectorAnalysis } from "./sectors";
+import { INDEXES, SECTOR_ENGINE, fetchQuotes, indexForSymbol, sectorToContext, type IndexDef, type SectorAnalysis, type SectorSummary } from "./sectors";
 import { INDIA_INDEXES, type IndiaIndexDef } from "./nse";
 import type { Env } from "./types";
 
@@ -61,4 +61,33 @@ export async function sectorContextFor(env: Env, symbol: string): Promise<string
   if (!indexForSymbol(symbol) && !resolveIndiaIndex(symbol)) return null;
   const a = await getSectorAnalysis(env, symbol).catch(() => null);
   return a ? sectorToContext(a) : null;
+}
+
+// Chat grounding for the Indexes tab: every index in the selected country
+// (ranked) plus the full breakdown of the index the user is looking at.
+export async function marketContext(env: Env, country: string, id?: string): Promise<string | null> {
+  const code = country.toUpperCase();
+  if (!/^[A-Z]{2}$/.test(code) || (id && !/^[A-Z0-9_]{1,24}$/i.test(id))) return null;
+  const [listRes, detailRes] = await Promise.all([
+    engineRequest(env, `/api/markets/${code}`),
+    id ? engineRequest(env, `/api/markets/${code}/${encodeURIComponent(id)}`) : Promise.resolve(null),
+  ]);
+  if (listRes.status !== 200) return null;
+  const list = (await listRes.json()) as { country?: { name: string; source: string; currency: string }; rows: SectorSummary[] };
+  if (!list.country || !list.rows?.length) return null;
+  const ccy = list.country.currency;
+  const per = (pv: number | null) => (pv == null ? "n/a" : `${pv.toFixed(2)} ${ccy} per 1 ${ccy} of fair value`);
+  const lines = [
+    `MARKET OVERVIEW — ${list.country.name} (${list.rows.length} indexes & sectors; method: ${list.country.source}). Ranked cheapest → most expensive vs fair value:`,
+    ...list.rows.map(
+      (r) =>
+        `  - ${r.name} [${r.kind}]: P/E ${r.pe ?? "n/a"} vs 10-yr median ${r.medianPE ?? "n/a"}; price ÷ fair value ${per(r.priceToValue)} → ${r.verdict}; quality ${r.grade}; trend earnings growth ${r.trendGrowth != null ? (r.trendGrowth * 100).toFixed(1) + "%/yr" : "n/a"}; confidence ${r.confidence}${r.buyZone ? "; BUY ZONE" : ""}${r.caveat ? `; CAVEAT: ${r.caveat}` : ""}; ETF ${r.etf}`,
+    ),
+  ];
+  if (detailRes && detailRes.status === 200) lines.push("", `SELECTED INDEX — full breakdown:`, sectorToContext((await detailRes.json()) as SectorAnalysis));
+  lines.push(
+    "",
+    "Answer only from this data; say so when something isn't covered. Reason like a value investor: always mention any CAVEAT or warning flag (e.g. earnings far above trend = possible value trap, methods disagreeing = low certainty), whether the index is in the BUY ZONE, and the confidence level. A low P/E alone is not a reason to buy.",
+  );
+  return lines.join("\n");
 }

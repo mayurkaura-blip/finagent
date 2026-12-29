@@ -15,8 +15,8 @@ import { isAllowedModel, DEFAULT_MODEL } from "./models";
 import { gatewayConfigured, gatewayText } from "./gateway";
 import { withLiveData } from "./personas";
 import { SECTOR_ENGINE, analyzeAll, indexForSymbol, jobStatus, quoteUniverse, resolveQuotes, runStep, startRefresh, summarize, type Quotes, type SectorAnalysis, type SectorStore, type SectorSummary } from "./sectors";
-import { COUNTRIES, analyzeIndia, indiaDataReady } from "./world";
-import { sectorContextFor } from "./sectorContext";
+import { COUNTRIES, analyzeChina, analyzeIndia, analyzeJapan, analyzeKorea, asiaDataReady, indiaDataReady } from "./world";
+import { marketContext, sectorContextFor } from "./sectorContext";
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), {
@@ -150,20 +150,24 @@ export class StockChatAgent extends Agent<Env> {
   private async handleMarkets(store: SectorStore, path: string, provided: Quotes | null): Promise<Response> {
     const parts = path.split("/").filter(Boolean).slice(2).map((p) => decodeURIComponent(p).toUpperCase()); // [code?, id?]
     const { quotes } = await resolveQuotes(store, provided).catch(() => ({ quotes: {} as Quotes }));
-    const [us, india] = await Promise.all([
+    const qmap = new Map(Object.entries(quotes));
+    const [us, india, china, japan, korea] = await Promise.all([
       analyzeAll(store, this.env, quotes).catch(() => null),
-      analyzeIndia(store, this.env, new Map(Object.entries(quotes))).catch(() => null),
+      analyzeIndia(store, this.env, qmap).catch(() => null),
+      analyzeChina(store, this.env, qmap).catch(() => null),
+      analyzeJapan(store, this.env, qmap).catch(() => null),
+      analyzeKorea(store, this.env, qmap).catch(() => null),
     ]);
     // Build missing data in the background — at most once every 6 hours, so a
     // persistently unreachable source can't trigger refresh loops.
-    if ((!us || !indiaDataReady(store)) && !jobStatus(store).running) {
+    if ((!us || !indiaDataReady(store) || !asiaDataReady(store)) && !jobStatus(store).running) {
       const tried = Number(store.get("markets:kicked") ?? 0);
       if (!us || Date.now() - tried > 6 * 3600_000) {
         store.set("markets:kicked", String(Date.now()));
         await this.kickSectorRefresh();
       }
     }
-    const byCountry: Record<string, Map<string, SectorAnalysis> | null> = { US: us, IN: india };
+    const byCountry: Record<string, Map<string, SectorAnalysis> | null> = { US: us, IN: india, CN: china, JP: japan, KR: korea };
     const job = jobStatus(store);
     const rank = (rows: SectorSummary[]) => rows.sort((a, b) => (a.priceToValue ?? 9) - (b.priceToValue ?? 9));
 
@@ -293,6 +297,7 @@ export class StockChatAgent extends Agent<Env> {
       symbol?: string;
       message: string;
       model?: string;
+      market?: { country: string; id?: string }; // Indexes-tab chat scope
     };
     const now = Date.now();
     let conversationId = body.conversationId;
@@ -304,9 +309,12 @@ export class StockChatAgent extends Agent<Env> {
     this.sql`UPDATE conversations SET updated_at = ${now} WHERE id = ${conversationId}`;
 
     // Ground the model with live, deterministic data for any detected symbol.
-    const sym = body.symbol || detectSymbol(body.message);
+    const sym = body.market ? null : body.symbol || detectSymbol(body.message);
     let dataBlock = "(no specific asset selected — answer generally and invite the user to pick a symbol for live analysis)";
-    if (sym) {
+    if (body.market) {
+      const ctx = await marketContext(this.env, String(body.market.country), body.market.id ? String(body.market.id) : undefined).catch(() => null);
+      dataBlock = ctx ?? "(the index valuation data for this country is still loading — say so and invite the user to retry shortly)";
+    } else if (sym) {
       // Fetch price analysis, fundamentals, news, and the blended fund-manager
       // conviction in parallel. Underlying fetches are cached, so conviction
       // (which reuses them) is cheap. This gives the model the full PM picture.

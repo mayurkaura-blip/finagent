@@ -182,7 +182,7 @@ function CompareColumn({ title, side, loading, badge }: { title: string; side?: 
   );
 }
 
-function Bubble({ role, content, streaming }: { role: string; content: string; streaming?: boolean }) {
+export function Bubble({ role, content, streaming }: { role: string; content: string; streaming?: boolean }) {
   const isUser = role === "user";
   return (
     <div className={`flex ${isUser ? "justify-end" : "justify-start"} fade-up`}>

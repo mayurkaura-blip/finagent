@@ -21,6 +21,7 @@ import { yahooFetch } from "./market";
 import { yahooAuthed } from "./earnings";
 import { readXlsx } from "./xlsx";
 import { INDIA_INDEXES, NSE_SWITCH, fetchDay, fetchNseLatest, fetchNseYearEnd } from "./nse";
+import { CHINA_INDEXES, JAPAN_INDEXES, KOREA_INDEXES, fetchCsi, fetchKrxLatest, fetchKrxYearEnd, fetchNikkeiLatest, fetchNikkeiYearEnd } from "./asia";
 import { DISCLAIMER } from "./types";
 import type { Env } from "./types";
 
@@ -98,6 +99,11 @@ type Task =
   | { t: "nse"; y: number }
   | { t: "nseLatest" }
   | { t: "nseSwitch" }
+  | { t: "csi"; code: string }
+  | { t: "nk"; y: number }
+  | { t: "nkLatest" }
+  | { t: "krx"; code: string; y: number }
+  | { t: "krxLatest"; code: string }
   | { t: "finish" };
 
 // ---------------------------------------------------------------- SEC concepts
@@ -137,7 +143,7 @@ export function startRefresh(store: SectorStore): boolean {
   return true;
 }
 
-const COST: Record<Task["t"], number> = { holdings: 14, ciks: 2, frame: 2, prices: 10, nse: 4, nseLatest: 4, nseSwitch: 2, finish: 0 };
+const COST: Record<Task["t"], number> = { holdings: 14, ciks: 2, frame: 2, prices: 10, nse: 4, nseLatest: 4, nseSwitch: 2, csi: 6, nk: 4, nkLatest: 4, krx: 1, krxLatest: 1, finish: 0 };
 
 // Run one bounded slice of the job (keeps each invocation well under subrequest
 // and CPU limits). Returns true while more work remains.
@@ -198,6 +204,14 @@ async function runTask(store: SectorStore, job: Job, task: Task): Promise<void> 
     for (let y = 2014; y < thisYear; y++) if (y >= thisYear - 1 || !store.get(`nse:${y}`)) job.tasks.push({ t: "nse", y });
     if (!store.get("nse:switch")) job.tasks.push({ t: "nseSwitch" });
     job.tasks.push({ t: "nseLatest" });
+    // China / Japan / Korea official index valuation histories.
+    for (const d of CHINA_INDEXES) job.tasks.push({ t: "csi", code: d.code });
+    for (let y = 2014; y < thisYear; y++) if (y >= thisYear - 1 || !store.get(`nk:${y}`)) job.tasks.push({ t: "nk", y });
+    job.tasks.push({ t: "nkLatest" });
+    for (const d of KOREA_INDEXES) {
+      for (let y = 2014; y < thisYear; y++) if (y >= thisYear - 1 || !store.get(`krx:${d.code}:${y}`)) job.tasks.push({ t: "krx", code: d.code, y });
+      job.tasks.push({ t: "krxLatest", code: d.code });
+    }
     job.tasks.push({ t: "finish" });
   } else if (task.t === "frame") {
     const def = CONCEPTS.find((x) => x.c === task.c)!;
@@ -227,6 +241,20 @@ async function runTask(store: SectorStore, job: Job, task: Task): Promise<void> 
   } else if (task.t === "nseSwitch") {
     const [pre, post] = await Promise.all([fetchDay(NSE_SWITCH.pre), fetchDay(NSE_SWITCH.post)]);
     if (pre && post) setJson(store, "nse:switch", { pre, post });
+  } else if (task.t === "csi") {
+    setJson(store, `csi:${task.code}`, await fetchCsi(task.code));
+  } else if (task.t === "nk") {
+    const row = await fetchNikkeiYearEnd(task.y);
+    if (row) setJson(store, `nk:${task.y}`, row);
+  } else if (task.t === "nkLatest") {
+    const snap = await fetchNikkeiLatest();
+    if (snap) setJson(store, "nk:latest", snap);
+  } else if (task.t === "krx") {
+    const row = await fetchKrxYearEnd(task.code, task.y);
+    if (row) setJson(store, `krx:${task.code}:${task.y}`, row);
+  } else if (task.t === "krxLatest") {
+    const snap = await fetchKrxLatest(task.code);
+    if (snap) setJson(store, `krx:${task.code}:latest`, snap);
   } else if (task.t === "nseLatest") {
     const day = await fetchNseLatest();
     if (day) setJson(store, "nse:latest", day);
@@ -318,6 +346,7 @@ export function quoteUniverse(store: SectorStore): string[] {
     ...universeTickers(store),
     ...INDEXES.flatMap((d) => [d.etf, ...d.alts]),
     ...INDIA_INDEXES.flatMap((d) => (d.etf ? [d.etf.symbol] : [])),
+    ...[...CHINA_INDEXES, ...JAPAN_INDEXES, ...KOREA_INDEXES].flatMap((d) => [...(d.etf ? [d.etf.symbol] : []), ...(d.alts ?? [])]),
   ])];
 }
 
@@ -489,7 +518,7 @@ export function robustTrend(pts: [number, number][]): { a: number; b: number; r2
 }
 
 // ---------------------------------------------------------------- analysis types
-export interface EtfInfo { symbol: string; name: string; price: number | null; expenseRatio: number | null; aum: number | null; dollarVolume: number | null; recommended: boolean }
+export interface EtfInfo { symbol: string; name: string; price: number | null; expenseRatio: number | null; aum: number | null; dollarVolume: number | null; recommended: boolean; currency?: string }
 export interface HistoryRow { year: number; pe: number | null; earnings: number | null; growth: number | null; earningsIndex: number | null; coverage: number; y10: number | null }
 export interface FairMethod { key: string; label: string; value: number; impliedPE: number; detail: string }
 export interface QualityCheck { label: string; status: "pass" | "partial" | "fail"; detail: string }
@@ -504,6 +533,7 @@ export interface SectorAnalysis {
   method?: string; // short description of the data method
   indexLevel?: number | null;
   fairIndexLevel?: number | null;
+  bondLabel?: string; // e.g. "India 10-yr G-Sec"
   kind: "broad" | "sector";
   blurb: string;
   etf: EtfInfo;
@@ -541,6 +571,7 @@ export interface SectorSummary {
   id: string; name: string; kind: "broad" | "sector"; country?: string; etf: string; etfPrice: number | null; expenseRatio: number | null;
   pe: number | null; medianPE: number | null; priceToValue: number | null; centsPerDollar: number | null; discount: number | null;
   verdict: string; verdictKey: VerdictKey; grade: string; trendGrowth: number | null; confidence: string; buyZone: boolean; flags: number;
+  caveat?: string; // most important warning (for chat grounding)
 }
 
 // ---------------------------------------------------------------- compute
@@ -870,6 +901,7 @@ export function summarize(a: SectorAnalysis): SectorSummary {
     pe: a.current?.pe ?? null, medianPE: a.stats.medianPE, priceToValue: a.priceToValue, centsPerDollar: a.centsPerDollar, discount: a.discount,
     verdict: a.verdict, verdictKey: a.verdictKey, grade: a.quality.grade, trendGrowth: a.stats.trendGrowth, confidence: a.confidence,
     buyZone: a.buyZone, flags: a.flags.filter((f) => f.level === "warn").length,
+    caveat: (a.flags.find((f) => f.level === "warn") ?? a.flags.find((f) => /disagree|trough/.test(f.text)))?.text,
   };
 }
 
@@ -877,9 +909,12 @@ export function summarize(a: SectorAnalysis): SectorSummary {
 export function sectorToContext(a: SectorAnalysis): string {
   const fv = a.fairValue;
   const lines = [
-    `INDEX VALUATION — ${a.name} (ETF ${a.etf.symbol}${a.etf.expenseRatio != null ? `, ${a.etf.expenseRatio}% fee` : ""}): ${a.verdict}${a.centsPerDollar != null ? `, ~${a.centsPerDollar}¢ per $1 of fair value` : ""} (confidence ${a.confidence}).`,
+    `INDEX VALUATION — ${a.name}${a.country ? ` (${a.country})` : ""} (ETF ${a.etf.symbol}${a.etf.expenseRatio != null ? `, ${a.etf.expenseRatio}% fee` : ""}): ${a.verdict}${
+      a.priceToValue != null ? (a.currency && a.currency !== "USD" ? `, paying ${a.priceToValue.toFixed(2)} ${a.currency} per 1 ${a.currency} of fair value` : `, ~${a.centsPerDollar}¢ per $1 of fair value`) : ""
+    } (confidence ${a.confidence}).`,
+    a.unit === "index" && a.indexLevel != null && a.fairIndexLevel != null ? `  Index level ${Math.round(a.indexLevel)} vs fair level ≈ ${Math.round(a.fairIndexLevel)} (${a.bondLabel ?? "local bond"} ${(a.rates.treasury10y * 100).toFixed(2)}%).` : "",
     a.current ? `  P/E ${a.current.pe} vs 10-yr median ${a.stats.medianPE ?? "?"} (range ${a.stats.minPE ?? "?"}–${a.stats.maxPE ?? "?"}); earnings trend growth ${pct(a.stats.trendGrowth)}/yr.` : "",
-    fv ? `  Fair P/E ${fv.fairPE} (methods: ${a.methods.map((m) => `${m.label} ${m.impliedPE}x`).join(", ")}); ${a.etf.symbol} fair-value equivalent ≈ $${a.etfFairPrice ?? "?"} vs $${a.etf.price ?? "?"}.` : "",
+    fv ? `  Fair P/E ${fv.fairPE} (methods: ${a.methods.map((m) => `${m.label} ${m.impliedPE}x`).join(", ")})${a.etfFairPrice != null ? `; ${a.etf.symbol} fair-value equivalent ≈ ${a.etfFairPrice} vs ${a.etf.price}` : ""}.` : "",
     `  Quality ${a.quality.grade}. Why: ${a.reasons.join(" ")}`,
     a.flags.length ? `  Flags: ${a.flags.map((f) => f.text).join(" ")}` : "",
   ];

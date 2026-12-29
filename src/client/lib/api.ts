@@ -244,11 +244,12 @@ export interface MacroSnapshot {
 }
 // Sector & index valuation
 export type VerdictKey = "deep-value" | "undervalued" | "fair" | "overvalued" | "very-overvalued" | "unknown";
-export interface EtfInfo { symbol: string; name: string; price: number | null; expenseRatio: number | null; aum: number | null; dollarVolume: number | null; recommended: boolean }
+export interface EtfInfo { symbol: string; name: string; price: number | null; expenseRatio: number | null; aum: number | null; dollarVolume: number | null; recommended: boolean; currency?: string }
 export interface SectorSummary {
   id: string; name: string; kind: "broad" | "sector"; country?: string; etf: string; etfPrice: number | null; expenseRatio: number | null;
   pe: number | null; medianPE: number | null; priceToValue: number | null; centsPerDollar: number | null; discount: number | null;
   verdict: string; verdictKey: VerdictKey; grade: string; trendGrowth: number | null; confidence: string; buyZone: boolean; flags: number;
+  caveat?: string;
 }
 export interface SectorList { status: "building" | "refreshing" | "ready"; running: boolean; progress: number; total: number; rows: SectorSummary[]; asOf?: string }
 export interface CountryRef { code: string; name: string; flag: string; currency: string; source: string; status: "live" | "soon"; headline: string }
@@ -260,7 +261,7 @@ export interface CountryCard {
 export interface MarketList { country: CountryRef; status: "building" | "refreshing" | "ready" | "soon"; running?: boolean; progress?: number; total?: number; rows: SectorSummary[] }
 export interface SectorAnalysis {
   id: string; name: string; kind: "broad" | "sector"; blurb: string;
-  country?: string; currency?: string; unit?: "aggregate" | "index"; method?: string; indexLevel?: number | null; fairIndexLevel?: number | null;
+  country?: string; currency?: string; unit?: "aggregate" | "index"; method?: string; indexLevel?: number | null; fairIndexLevel?: number | null; bondLabel?: string;
   etf: EtfInfo; alternatives: EtfInfo[]; constituents: number; coverage: number; holdingsAsOf: string;
   current: { marketCap: number; earningsTTM: number; pe: number; earningsYield: number } | null;
   history: { year: number; pe: number | null; earnings: number | null; growth: number | null; earningsIndex: number | null; coverage: number; y10: number | null }[];
@@ -372,7 +373,7 @@ export const api = {
 
 // Streaming chat. Calls onDelta with each text chunk; resolves with conversationId.
 export async function streamChat(
-  body: { conversationId?: string; symbol?: string; message: string; model?: string },
+  body: { conversationId?: string; symbol?: string; message: string; model?: string; market?: { country: string; id?: string } },
   onDelta: (full: string) => void,
 ): Promise<string | null> {
   const res = await fetch("/api/chat", {
