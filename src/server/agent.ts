@@ -26,6 +26,9 @@ const json = (data: unknown, status = 200) =>
     headers: { "content-type": "application/json" },
   });
 
+// Bump when a release adds data sources that need a one-off rebuild.
+const MARKETS_DATA_VERSION = "2026-12-backtest-xcheck";
+
 // Per-user stateful agent. One Durable Object instance per user id, so chat
 // history and watchlists are physically isolated between users.
 export class StockChatAgent extends Agent<Env> {
@@ -151,10 +154,7 @@ export class StockChatAgent extends Agent<Env> {
     return a ? json(a) : json({ error: `unknown index ${id}` }, 404);
   }
 
-  // Bump when a release adds data sources that need a one-off rebuild.
-const MARKETS_DATA_VERSION = "2026-12-backtest-xcheck";
-
-// World → country → index drill-down. US = bottom-up SEC engine; India = NSE
+  // World → country → index drill-down. US = bottom-up SEC engine; India = NSE
   // official P/E history; other countries are listed as coming soon.
   private async handleMarkets(store: SectorStore, path: string, provided: Quotes | null): Promise<Response> {
     const parts = path.split("/").filter(Boolean).slice(2).map((p) => decodeURIComponent(p).toUpperCase()); // [code?, id?]
