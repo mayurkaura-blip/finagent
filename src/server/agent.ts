@@ -14,9 +14,10 @@ import { sendAlertDigest } from "./email";
 import { isAllowedModel, DEFAULT_MODEL } from "./models";
 import { gatewayConfigured, gatewayText } from "./gateway";
 import { withLiveData } from "./personas";
-import { SECTOR_ENGINE, analyzeAll, indexForSymbol, jobStatus, quoteUniverse, resolveQuotes, runStep, startRefresh, summarize, type Quotes, type SectorAnalysis, type SectorStore, type SectorSummary } from "./sectors";
+import { SECTOR_ENGINE, analyzeAll, getJson, indexForSymbol, jobStatus, quoteUniverse, resolveQuotes, runStep, startRefresh, summarize, type Quotes, type SectorAnalysis, type SectorStore, type SectorSummary } from "./sectors";
 import { COUNTRIES, TOPDOWN_MARKETS, analyzeMarket, asiaDataReady, indiaDataReady } from "./world";
 import { applyCrossCheck } from "./crosscheck";
+import { analyzeFunds, fundSummary, type FundHoldings } from "./funds";
 import { getBacktest, pvHistory } from "./backtest";
 import { marketContext, sectorContextFor } from "./sectorContext";
 import { analyzePortfolio, clampAmount, parseHoldings, portfolioToContext, recommended } from "./portfolio";
@@ -28,7 +29,7 @@ const json = (data: unknown, status = 200) =>
   });
 
 // Bump when a release adds data sources that need a one-off rebuild.
-const MARKETS_DATA_VERSION = "2026-12-backtest-xcheck";
+const MARKETS_DATA_VERSION = "2026-12-world-funds";
 
 // Per-user stateful agent. One Durable Object instance per user id, so chat
 // history and watchlists are physically isolated between users.
@@ -179,13 +180,20 @@ export class StockChatAgent extends Agent<Env> {
     const byCountry: Record<string, Map<string, SectorAnalysis> | null> = { US: us, ...Object.fromEntries(TOPDOWN_MARKETS.map((c, i) => [c, others[i]])) };
     // Independent expert verification on every valuation (logged weekly).
     for (const m of Object.values(byCountry)) for (const a of m?.values() ?? []) applyCrossCheck(a, store, qmap);
+    // All-in-one portfolio ETFs (XEQT, VGRO…) valued through their holdings; listed under World.
+    const funds = analyzeFunds((sym) => getJson<FundHoldings>(store, `fund:${sym}`), byCountry, qmap);
+    const rowsFor = (code: string) => {
+      const all = byCountry[code];
+      const base = all ? [...all.values()].map(summarize) : [];
+      return rank(code === "WD" ? [...base, ...[...funds.values()].map(fundSummary)] : base);
+    };
     const job = jobStatus(store);
     const rank = (rows: SectorSummary[]) => rows.sort((a, b) => (a.priceToValue ?? 9) - (b.priceToValue ?? 9));
 
     if (!parts.length) {
       const countries = COUNTRIES.map((c) => {
         const all = byCountry[c.code];
-        const rows = all ? rank([...all.values()].map(summarize)) : [];
+        const rows = rowsFor(c.code);
         const head = all?.get(c.headline);
         return {
           code: c.code, name: c.name, flag: c.flag, currency: c.currency, source: c.source,
@@ -209,6 +217,9 @@ export class StockChatAgent extends Agent<Env> {
           for (const s of [a.etf.symbol, ...a.alternatives.map((x) => x.symbol), code === "US" ? a.id : ""]) if (s && s !== "—" && !bySymbol[s]) bySymbol[s] = row;
         }
       }
+      for (const f of funds.values()) {
+        bySymbol[f.symbol] = { country: "WD", id: f.id, name: f.name, verdict: f.lookThrough.verdict, verdictKey: f.lookThrough.verdictKey, priceToValue: f.lookThrough.fundPV, grade: "—", buyZone: false };
+      }
       return json({ bySymbol });
     }
     if (parts[0] === "PVHISTORY") {
@@ -222,8 +233,9 @@ export class StockChatAgent extends Agent<Env> {
     if (parts.length === 1) {
       if (country.status === "soon") return json({ country, status: "soon", rows: [] });
       if (!all) return json({ country, status: "building", ...job, rows: [] });
-      return json({ country, status: job.running ? "refreshing" : "ready", ...job, rows: rank([...all.values()].map(summarize)) });
+      return json({ country, status: job.running ? "refreshing" : "ready", ...job, rows: rowsFor(country.code) });
     }
+    if (country.code === "WD" && funds.has(parts[1])) return json(funds.get(parts[1]));
     const a = all?.get(parts[1]) ?? (country.code === "US" ? all?.get(indexForSymbol(parts[1])?.id ?? "") : undefined);
     if (!a) return json({ error: `unknown index ${parts[1]}` }, all ? 404 : 202);
     // Backtested track record for this index (past calls vs what happened next).

@@ -4,6 +4,7 @@
 import { getAgentByName } from "agents";
 import { INDEXES, SECTOR_ENGINE, fetchQuotes, indexForSymbol, sectorToContext, type IndexDef, type SectorAnalysis, type SectorSummary } from "./sectors";
 import { INDIA_INDEXES, type IndiaIndexDef } from "./nse";
+import { fundToContext, type FundAnalysis } from "./funds";
 import type { Env } from "./types";
 
 // Accepts an ETF ticker (VOO, XLK, VGT…), the index id, or a name ("technology", "S&P 500").
@@ -84,7 +85,10 @@ export async function marketContext(env: Env, country: string, id?: string): Pro
         `  - ${r.name} [${r.kind}]: P/E ${r.pe ?? "n/a"} vs 10-yr median ${r.medianPE ?? "n/a"}; price ÷ fair value ${per(r.priceToValue)} → ${r.verdict}; quality ${r.grade}; trend earnings growth ${r.trendGrowth != null ? (r.trendGrowth * 100).toFixed(1) + "%/yr" : "n/a"}; confidence ${r.confidence}${r.buyZone ? "; BUY ZONE" : ""}${r.caveat ? `; CAVEAT: ${r.caveat}` : ""}; ETF ${r.etf}`,
     ),
   ];
-  if (detailRes && detailRes.status === 200) lines.push("", `SELECTED INDEX — full breakdown:`, sectorToContext((await detailRes.json()) as SectorAnalysis));
+  if (detailRes && detailRes.status === 200) {
+    const d = (await detailRes.json()) as SectorAnalysis | FundAnalysis;
+    lines.push("", `SELECTED — full breakdown:`, (d as FundAnalysis).kind === "fund" ? fundToContext(d as FundAnalysis) : sectorToContext(d as SectorAnalysis));
+  }
   lines.push(
     "",
     "Answer only from this data; say so when something isn't covered. Reason like a value investor: always mention any CAVEAT or warning flag (e.g. earnings far above trend = possible value trap, methods disagreeing = low certainty), whether the index is in the BUY ZONE, and the confidence level. A low P/E alone is not a reason to buy.",

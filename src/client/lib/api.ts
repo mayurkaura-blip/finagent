@@ -246,7 +246,7 @@ export interface MacroSnapshot {
 export type VerdictKey = "deep-value" | "undervalued" | "fair" | "overvalued" | "very-overvalued" | "unknown";
 export interface EtfInfo { symbol: string; name: string; price: number | null; expenseRatio: number | null; aum: number | null; dollarVolume: number | null; recommended: boolean; currency?: string }
 export interface SectorSummary {
-  id: string; name: string; kind: "broad" | "sector"; country?: string; etf: string; etfPrice: number | null; expenseRatio: number | null;
+  id: string; name: string; kind: "broad" | "sector" | "fund"; country?: string; etf: string; etfPrice: number | null; expenseRatio: number | null;
   pe: number | null; medianPE: number | null; priceToValue: number | null; centsPerDollar: number | null; discount: number | null;
   verdict: string; verdictKey: VerdictKey; grade: string; trendGrowth: number | null; confidence: string; buyZone: boolean; flags: number;
   caveat?: string;
@@ -270,7 +270,16 @@ export interface BacktestResult {
   conclusions: string[]; caveats: string[];
 }
 export interface SectorList { status: "building" | "refreshing" | "ready"; running: boolean; progress: number; total: number; rows: SectorSummary[]; asOf?: string }
-export interface CountryRef { code: string; name: string; flag: string; currency: string; source: string; status: "live" | "soon"; headline: string }
+export interface CountryRef { code: string; name: string; flag: string; currency: string; source: string; status: "live" | "soon"; headline: string; tables?: { broad: string; sector: string } }
+export interface FundAnalysis {
+  kind: "fund"; id: string; symbol: string; name: string; provider: string; mix: string; blurb: string;
+  currency: string; price: number | null; expenseRatio: number | null; aum: number | null;
+  stockWeight: number; bondWeight: number; cashWeight: number;
+  components: { symbol: string; name: string; weight: number; sleeve: string; mapsTo: string; pe: number | null; pv: number | null; verdict: string; verdictKey: VerdictKey; yield?: number | null }[];
+  lookThrough: { pe: number | null; equityPV: number | null; fundPV: number | null; verdict: string; verdictKey: VerdictKey; discount: number | null; fairPrice: number | null; coverage: number };
+  bonds: { weight: number; yield: number | null };
+  reasons: string[]; flags: { level: "warn" | "info"; text: string }[]; holdingsAsOf: string; disclaimer: string;
+}
 export interface CountryCard {
   code: string; name: string; flag: string; currency: string; source: string; status: "ready" | "building" | "soon";
   headline: SectorSummary | null; headlineLevel: number | null; fairLevel: number | null; y10: number | null;
@@ -383,7 +392,7 @@ export const api = {
   markets: () => j<{ countries: CountryCard[]; running: boolean; progress: number; total: number }>("/api/markets"),
   market: (code: string) => j<MarketList>(`/api/markets/${encodeURIComponent(code)}`),
   backtest: () => j<BacktestResult>("/api/backtest"),
-  marketIndex: (code: string, id: string) => j<SectorAnalysis>(`/api/markets/${encodeURIComponent(code)}/${encodeURIComponent(id)}`),
+  marketIndex: (code: string, id: string) => j<SectorAnalysis | FundAnalysis>(`/api/markets/${encodeURIComponent(code)}/${encodeURIComponent(id)}`),
   sector: (id: string) => j<SectorAnalysis>(`/api/sectors/${encodeURIComponent(id)}`),
   daySetup: (symbol: string) => j<DayTradeSetup>(`/api/daysetup?symbol=${encodeURIComponent(symbol)}`),
   timeMachine: (symbol: string, entry: number, stop: number, target: number) =>

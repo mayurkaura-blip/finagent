@@ -11,7 +11,7 @@ import {
 } from "./sectors";
 import { INDIA_INDEXES, NSE_SWITCH, nseLookup, type NseDay } from "./nse";
 import { CHINA_INDEXES, JAPAN_INDEXES, KOREA_INDEXES, type History, type Row, type Snapshot, type TopDownDef } from "./asia";
-import { EXPERT_REFS, wpeLatest, wpeYearEnd, type WorldPe } from "./experts";
+import { EXPERT_REFS, wpeLatest, wpeRecentRejects, wpeYearEnd, type WorldPe } from "./experts";
 import { DISCLAIMER } from "./types";
 import type { Env } from "./types";
 
@@ -23,9 +23,15 @@ export interface CountryDef {
   headline: string; // id of the benchmark index
   status: "live" | "soon";
   source: string;
+  tables?: { broad: string; sector: string }; // table titles in the country view
 }
 
 export const COUNTRIES: CountryDef[] = [
+  {
+    code: "WD", name: "World", flag: "🌐", currency: "USD", headline: "WORLD", status: "live",
+    source: "World PE Ratio monthly P/E for the FTSE All-World and regional indexes (via Vanguard/iShares ETFs), in USD; all-in-one ETFs valued through their holdings",
+    tables: { broad: "World index", sector: "Regions & countries" },
+  },
   { code: "US", name: "United States", flag: "🇺🇸", currency: "USD", headline: "SPY", status: "live", source: "SEC filings of every member, 12 yrs" },
   { code: "IN", name: "India", flag: "🇮🇳", currency: "INR", headline: "NIFTY50", status: "live", source: "NSE official index P/E, P/B & yield, since 2014" },
   { code: "CN", name: "China", flag: "🇨🇳", currency: "CNY", headline: "CSI300", status: "live", source: "China Securities Index Co. official index P/E, since 2014" },
@@ -73,6 +79,11 @@ MARKETS.HK = msci("HK", "Hong Kong", "EWH", "US 10-yr Treasury (the HKD is pegge
 MARKETS.TW = msci("TW", "Taiwan", "EWT", "Taiwan's 10-yr government bond", "", 0.017);
 MARKETS.CA = msci("CA", "Canada", "EWC", "Canada's 10-yr government bond", "IRLTLT01CAM156N", 0.035);
 MARKETS.AU = msci("AU", "Australia", "EWA", "Australia's 10-yr government bond", "IRLTLT01AUM156N", 0.045);
+MARKETS.WD = {
+  ...msci("WD", "", "", "US 10-yr Treasury (USD investor)", "DGS10", 0.045),
+  growthPass: 0.05, growthNote: "world nominal GDP grows ~5%/yr; earnings measured in USD",
+  source: "World PE Ratio's monthly trailing P/E for each index (via the ETF named), priced in USD",
+};
 // US re-valued top-down from World PE Ratio's P/E history — used only by the
 // backtest (the live US view is bottom-up from SEC filings).
 MARKETS.USX = {
@@ -87,6 +98,16 @@ export const MSCI_INDEXES: (IndexMeta & { country: string; wpe: string; priceEtf
   { id: "TWMSCI", name: "MSCI Taiwan", kind: "broad", country: "TW", wpe: "area/taiwan", priceEtf: "EWT", etf: { symbol: "EWT", ter: null }, alts: ["FLTW"], blurb: "Taiwan large & mid caps — dominated by TSMC and electronics." },
   { id: "CAMSCI", name: "MSCI Canada", kind: "broad", country: "CA", wpe: "area/canada", priceEtf: "EWC", etf: { symbol: "EWC", ter: null }, alts: ["FLCA"], blurb: "Canadian large & mid caps — banks, energy, rails and miners (≈ S&P/TSX 60)." },
   { id: "AUMSCI", name: "MSCI Australia", kind: "broad", country: "AU", wpe: "area/australia", priceEtf: "EWA", etf: { symbol: "EWA", ter: null }, alts: ["FLAU"], blurb: "Australian large & mid caps — banks and miners (≈ S&P/ASX 50)." },
+  // World (USD): the global index, regions, and major European markets.
+  { id: "WORLD", name: "FTSE All-World", kind: "broad", country: "WD", wpe: "area/all-world", priceEtf: "VT", etf: { symbol: "VT", ter: null }, alts: ["ACWI"], blurb: "~9,500 large & mid caps in 49 countries (≈60% US) — the whole world stock market in one fund." },
+  { id: "EUROPE", name: "FTSE Developed Europe", kind: "sector", country: "WD", wpe: "area/europe", priceEtf: "VGK", etf: { symbol: "VGK", ter: null }, alts: ["IEUR"], blurb: "~1,300 European companies (UK, France, Switzerland, Germany, Netherlands…)." },
+  { id: "PACIFIC", name: "FTSE Developed Asia Pacific", kind: "sector", country: "WD", wpe: "area/pacific", priceEtf: "VPL", etf: { symbol: "VPL", ter: null }, blurb: "Japan, Australia, South Korea, Hong Kong, Singapore, New Zealand." },
+  { id: "EMERGING", name: "Emerging Markets", kind: "sector", country: "WD", wpe: "area/emerging-markets", priceEtf: "EEM", etf: { symbol: "VWO", ter: null }, alts: ["IEMG", "EEM"], blurb: "China, India, Taiwan, Brazil, Saudi Arabia, South Africa… (valuation via MSCI EM / EEM)." },
+  { id: "LATAM", name: "Latin America", kind: "sector", country: "WD", wpe: "area/latin-america", priceEtf: "FLLA", etf: { symbol: "FLLA", ter: null }, alts: ["ILF"], blurb: "Brazil, Mexico, Chile, Peru — commodity- and bank-heavy." },
+  { id: "UK", name: "United Kingdom", kind: "sector", country: "WD", wpe: "area/united-kingdom", priceEtf: "EWU", etf: { symbol: "FLGB", ter: null }, alts: ["EWU"], blurb: "FTSE 100-style blue chips: energy, banks, pharma, consumer staples." },
+  { id: "GERMANY", name: "Germany", kind: "sector", country: "WD", wpe: "area/germany", priceEtf: "EWG", etf: { symbol: "EWG", ter: null }, blurb: "DAX-style industrials, autos, SAP, Siemens, Allianz." },
+  { id: "FRANCE", name: "France", kind: "sector", country: "WD", wpe: "area/france", priceEtf: "EWQ", etf: { symbol: "EWQ", ter: null }, blurb: "CAC 40-style luxury (LVMH, Hermès), energy, aerospace, banks." },
+  { id: "SWITZERLAND", name: "Switzerland", kind: "sector", country: "WD", wpe: "area/switzerland", priceEtf: "EWL", etf: { symbol: "EWL", ter: null }, blurb: "Defensive giants: Nestlé, Roche, Novartis, UBS." },
 ];
 
 // ---------------------------------------------------------------- data readiness
@@ -95,7 +116,8 @@ export function indiaDataReady(store: SectorStore): boolean {
 }
 export function asiaDataReady(store: SectorStore): boolean {
   return !!store.get(`csi:${CHINA_INDEXES[0].code}`) && !!store.get("nk:latest") && !!store.get(`krx:${KOREA_INDEXES[1].code}:latest`)
-    && !!store.get(`wpe:${MSCI_INDEXES[0].wpe}`) && !!store.get(`etfp:${MSCI_INDEXES[0].priceEtf}`);
+    && !!store.get(`wpe:${MSCI_INDEXES[0].wpe}`) && !!store.get(`etfp:${MSCI_INDEXES[0].priceEtf}`)
+    && !!store.get("wpe:area/all-world") && !!store.get("etfp:VT") && !!store.get("fund:XEQT.TO");
 }
 
 // One index's valuation inputs: year-end [level, P/E, P/B, yield] by year, and
@@ -165,12 +187,13 @@ export function marketSeries(store: SectorStore, code: string, quotes?: Map<stri
     }).filter((x): x is SeriesItem => !!x);
     return { code, mkt: MARKETS.KR, dataKey: `${head.date}:${items.length}`, items };
   }
-  if (code === "HK" || code === "TW" || code === "CA" || code === "AU") {
+  if (code === "HK" || code === "TW" || code === "CA" || code === "AU" || code === "WD") {
     const items = MSCI_INDEXES.filter((d) => d.country === code).map((def): SeriesItem | null => {
       const w = getJson<WorldPe>(store, `wpe:${def.wpe}`);
       const px = getJson<PriceHist>(store, `etfp:${def.priceEtf}`);
       if (!w || !px) return null;
       const last = wpeLatest(w);
+      const rejects = wpeRecentRejects(w);
       const live = quotes?.get(def.priceEtf)?.price ?? null;
       const latest = last && live ? { date: new Date().toISOString().slice(0, 10), row: [live, last.pe, null, null] as Row } : null;
       return {
@@ -178,8 +201,9 @@ export function marketSeries(store: SectorStore, code: string, quotes?: Map<stri
         yearEndOf: (y) => (px.ye[y] != null && wpeYearEnd(w, y) != null ? [px.ye[y], wpeYearEnd(w, y), null, null] : null),
         latest,
         note: [
-          `P/E history is World PE Ratio's (an independent analytics site) for the MSCI index behind ${def.priceEtf}; index earnings are derived as ETF price ÷ P/E, in USD.`,
-          "No free sector P/E history exists for this market, so only the national index is valued.",
+          `P/E history is World PE Ratio's (an independent analytics site) for the index behind ${def.priceEtf}; index earnings are derived as ETF price ÷ P/E, in USD.`,
+          ...rejects.map((r) => `The provider's ${r.month} P/E reading (${r.pe.toFixed(1)}) was rejected as a data glitch (a >25% one-month jump); the last reliable reading is used, with earnings assumed unchanged since then.`),
+          ...(code === "WD" ? [] : ["No free sector P/E history exists for this market, so only the national index is valued."]),
         ],
       };
     }).filter((x): x is SeriesItem => !!x);
@@ -230,7 +254,7 @@ export async function analyzeMarket(store: SectorStore, env: Env, code: string, 
   return byId;
 }
 
-export const TOPDOWN_MARKETS = ["IN", "CN", "JP", "KR", "HK", "TW", "CA", "AU"];
+export const TOPDOWN_MARKETS = ["WD", "IN", "CN", "JP", "KR", "HK", "TW", "CA", "AU"];
 
 // ---------------------------------------------------------------- generic top-down engine
 export function analyzeTopDown(

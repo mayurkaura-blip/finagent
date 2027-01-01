@@ -21,6 +21,7 @@ import { yahooFetch } from "./market";
 import { yahooAuthed } from "./earnings";
 import { readXlsx } from "./xlsx";
 import { INDIA_INDEXES, NSE_SWITCH, fetchDay, fetchNseLatest, fetchNseYearEnd } from "./nse";
+import { FUNDS, FUND_BOND_ETFS, fetchFundHoldings } from "./funds";
 import { EXPERT_REFS, WPE_PATHS, fetchDamodaranErp, fetchWorldPe, wpeLatest, wpeYearEnd, type WorldPe } from "./experts";
 import { CHINA_INDEXES, JAPAN_INDEXES, KOREA_INDEXES, fetchCsi, fetchKrxLatest, fetchKrxYearEnd, fetchNikkeiLatest, fetchNikkeiYearEnd } from "./asia";
 import { DISCLAIMER } from "./types";
@@ -108,6 +109,7 @@ type Task =
   | { t: "wpe"; path: string }
   | { t: "erp" }
   | { t: "etfPrices"; tickers: string[] }
+  | { t: "funds" }
   | { t: "finish" };
 
 // ---------------------------------------------------------------- SEC concepts
@@ -133,7 +135,10 @@ export const HISTORY_START = { nse: 2012, asia: 2008 };
 
 // ETFs whose long price histories are needed: HK/TW/CA/AU valuations (World PE
 // Ratio P/E × ETF price) and the US backtest proxy.
-export const REFERENCE_ETFS = ["EWH", "EWT", "EWC", "EWA", "SPY", "DIA", "XLK", "XLF", "XLV", "XLE", "XLI", "XLY", "XLP", "XLU", "XLB", "XLRE", "XLC"];
+export const REFERENCE_ETFS = [
+  "EWH", "EWT", "EWC", "EWA", "SPY", "DIA", "XLK", "XLF", "XLV", "XLE", "XLI", "XLY", "XLP", "XLU", "XLB", "XLRE", "XLC",
+  "VT", "VGK", "VPL", "EEM", "FLLA", "EWU", "EWG", "EWQ", "EWL",
+];
 
 export function lastCompleteYear(now = new Date()): number {
   return now.getUTCMonth() >= 3 ? now.getUTCFullYear() - 1 : now.getUTCFullYear() - 2;
@@ -155,7 +160,7 @@ export function startRefresh(store: SectorStore): boolean {
   return true;
 }
 
-const COST: Record<Task["t"], number> = { holdings: 14, ciks: 2, frame: 2, prices: 10, nse: 4, nseLatest: 4, nseSwitch: 2, csi: 6, nk: 4, nkLatest: 4, krx: 1, krxLatest: 1, wpe: 4, erp: 1, etfPrices: 8, finish: 0 };
+const COST: Record<Task["t"], number> = { holdings: 14, ciks: 2, frame: 2, prices: 10, nse: 4, nseLatest: 4, nseSwitch: 2, csi: 6, nk: 4, nkLatest: 4, krx: 1, krxLatest: 1, wpe: 4, erp: 1, etfPrices: 8, funds: 4, finish: 0 };
 
 // Run one bounded slice of the job (keeps each invocation well under subrequest
 // and CPU limits). Returns true while more work remains.
@@ -228,6 +233,7 @@ async function runTask(store: SectorStore, job: Job, task: Task): Promise<void> 
     for (const path of WPE_PATHS) job.tasks.push({ t: "wpe", path });
     job.tasks.push({ t: "erp" });
     for (let i = 0; i < REFERENCE_ETFS.length; i += 6) job.tasks.push({ t: "etfPrices", tickers: REFERENCE_ETFS.slice(i, i + 6) });
+    job.tasks.push({ t: "funds" });
     job.tasks.push({ t: "finish" });
   } else if (task.t === "frame") {
     const def = CONCEPTS.find((x) => x.c === task.c)!;
@@ -273,6 +279,14 @@ async function runTask(store: SectorStore, job: Job, task: Task): Promise<void> 
     if (snap) setJson(store, `krx:${task.code}:latest`, snap);
   } else if (task.t === "wpe") {
     setJson(store, `wpe:${task.path}`, await fetchWorldPe(task.path));
+  } else if (task.t === "funds") {
+    for (const f of FUNDS) {
+      try {
+        setJson(store, `fund:${f.symbol}`, await fetchFundHoldings(f.symbol));
+      } catch (e) {
+        job.errors.push(`funds:${f.symbol}: ${e instanceof Error ? e.message : String(e)}`.slice(0, 200));
+      }
+    }
   } else if (task.t === "erp") {
     setJson(store, "erp:damodaran", await fetchDamodaranErp());
   } else if (task.t === "etfPrices") {
@@ -338,7 +352,7 @@ async function priceHistory(ticker: string, range = "15y"): Promise<PriceHist> {
 // Quotes are fetched by the caller (the Worker or a user agent) and passed in,
 // because the engine instance's own Yahoo access can be rate-limited after its
 // bulk price-history refresh. The last good set is persisted as a fallback.
-export interface Quote { price: number; cap: number | null; eps: number | null; er: number | null; aum: number | null; dollarVol: number | null; name: string; pe?: number | null }
+export interface Quote { price: number; cap: number | null; eps: number | null; er: number | null; aum: number | null; dollarVol: number | null; name: string; pe?: number | null; dy?: number | null }
 export type Quotes = Record<string, Quote>;
 let quoteCache: { at: number; key: string; quotes: Quotes } | null = null;
 
@@ -346,7 +360,7 @@ export async function fetchQuotes(tickers: string[]): Promise<Quotes> {
   const key = tickers.length + ":" + tickers.slice(0, 5).join(",");
   if (quoteCache && quoteCache.key === key && Date.now() - quoteCache.at < 15 * 60_000) return quoteCache.quotes;
   const out: Quotes = {};
-  const fields = "regularMarketPrice,marketCap,epsTrailingTwelveMonths,trailingPE,netExpenseRatio,netAssets,averageDailyVolume3Month,shortName,longName";
+  const fields = "regularMarketPrice,marketCap,epsTrailingTwelveMonths,trailingPE,netExpenseRatio,netAssets,averageDailyVolume3Month,shortName,longName,yield,trailingAnnualDividendYield";
   for (let i = 0; i < tickers.length; i += 50) {
     const batch = tickers.slice(i, i + 50);
     const j = await yahooAuthed(`/v7/finance/quote?symbols=${encodeURIComponent(batch.join(","))}&fields=${fields}`);
@@ -361,6 +375,7 @@ export async function fetchQuotes(tickers: string[]): Promise<Quotes> {
         dollarVol: q.averageDailyVolume3Month ? q.averageDailyVolume3Month * q.regularMarketPrice : null,
         name: q.longName || q.shortName || q.symbol,
         pe: q.trailingPE ?? null,
+        dy: q.yield != null ? q.yield / 100 : q.trailingAnnualDividendYield ?? null,
       };
     }
   }
@@ -376,7 +391,8 @@ export function quoteUniverse(store: SectorStore): string[] {
     ...INDEXES.flatMap((d) => [d.etf, ...d.alts]),
     ...INDIA_INDEXES.flatMap((d) => (d.etf ? [d.etf.symbol] : [])),
     ...[...CHINA_INDEXES, ...JAPAN_INDEXES, ...KOREA_INDEXES].flatMap((d) => [...(d.etf ? [d.etf.symbol] : []), ...(d.alts ?? [])]),
-    ...REFERENCE_ETFS, "INDA", "FXI", "FLCA", "FLAU", "FLTW",
+    ...REFERENCE_ETFS, "INDA", "FXI", "FLCA", "FLAU", "FLTW", "ACWI", "IEUR", "VWO", "IEMG", "VEA", "VXUS",
+    ...FUNDS.map((f) => f.symbol), ...FUND_BOND_ETFS,
   ])];
 }
 
@@ -604,7 +620,7 @@ export interface SectorAnalysis {
 }
 
 export interface SectorSummary {
-  id: string; name: string; kind: "broad" | "sector"; country?: string; etf: string; etfPrice: number | null; expenseRatio: number | null;
+  id: string; name: string; kind: "broad" | "sector" | "fund"; country?: string; etf: string; etfPrice: number | null; expenseRatio: number | null;
   pe: number | null; medianPE: number | null; priceToValue: number | null; centsPerDollar: number | null; discount: number | null;
   verdict: string; verdictKey: VerdictKey; grade: string; trendGrowth: number | null; confidence: string; buyZone: boolean; flags: number;
   caveat?: string; // most important warning (for chat grounding)

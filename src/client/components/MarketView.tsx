@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, streamChat, type BacktestResult, type CountryCard, type EtfInfo, type MarketList, type SectorAnalysis, type SectorSummary, type VerdictKey } from "../lib/api";
+import { api, streamChat, type BacktestResult, type CountryCard, type FundAnalysis, type EtfInfo, type MarketList, type SectorAnalysis, type SectorSummary, type VerdictKey } from "../lib/api";
 import { bigUSD, checkColor, fmt, gradeColor } from "../lib/format";
 import { Bubble } from "./ChatPanel";
 
@@ -200,7 +200,7 @@ function CountryView({ code, onBack }: { code: string; onBack: () => void }) {
   const [list, setList] = useState<MarketList | null>(null);
   const [error, setError] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
-  const [detail, setDetail] = useState<SectorAnalysis | null>(null);
+  const [detail, setDetail] = useState<SectorAnalysis | FundAnalysis | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
   useEffect(() => {
@@ -234,6 +234,8 @@ function CountryView({ code, onBack }: { code: string; onBack: () => void }) {
   const rows = list?.rows ?? [];
   const broad = rows.filter((r) => r.kind === "broad");
   const sectors = rows.filter((r) => r.kind === "sector");
+  const funds = rows.filter((r) => r.kind === "fund");
+  const titles = list?.country.tables ?? { broad: "Broad market indexes", sector: "Sectors" };
   const ccy = list?.country.currency ?? "USD";
   const benchmark = rows.find((r) => r.id === list?.country.headline) ?? broad[0];
 
@@ -261,8 +263,14 @@ function CountryView({ code, onBack }: { code: string; onBack: () => void }) {
             <>
               {benchmark && <Baseline s={benchmark} ccy={ccy} />}
               <Cheapest rows={rows} ccy={ccy} onSelect={setSelected} />
-              <IndexTable title="Broad market indexes" rows={broad} ccy={ccy} selected={selected} onSelect={setSelected} />
-              <IndexTable title="Sectors" rows={sectors} ccy={ccy} selected={selected} onSelect={setSelected} />
+              <IndexTable title={titles.broad} rows={broad} ccy={ccy} selected={selected} onSelect={setSelected} />
+              <IndexTable title={titles.sector} rows={sectors} ccy={ccy} selected={selected} onSelect={setSelected} />
+              {funds.length > 0 && (
+                <>
+                  <IndexTable title="All-in-one portfolio ETFs (TSX-listed, valued through their holdings)" rows={funds} ccy={ccy} selected={selected} onSelect={setSelected} />
+                  <p className="text-[10px] text-slate-500 mt-1">One-ticket portfolios popular with Canadian investors (TFSA/RRSP). Each underlying fund is valued with the index engine and combined by weight.</p>
+                </>
+              )}
               {list && <MarketChat code={code} countryName={list.country.name} selected={rows.find((r) => r.id === selected) ?? null} benchmark={benchmark?.name ?? null} />}
               <p className="text-[10px] text-slate-600 mt-3 leading-relaxed">
                 Ranked from cheapest to most expensive versus estimated fair value.{" "}
@@ -280,7 +288,7 @@ function CountryView({ code, onBack }: { code: string; onBack: () => void }) {
         {detailLoading && !detail ? (
           <div className="card p-5 h-64 animate-pulse" />
         ) : detail ? (
-          <IndexDetail a={detail} />
+          (detail as FundAnalysis).kind === "fund" ? <FundDetail f={detail as FundAnalysis} /> : <IndexDetail a={detail as SectorAnalysis} />
         ) : (
           <div className="card p-6 text-center text-sm text-slate-400">Select an index to see its valuation.</div>
         )}
@@ -458,6 +466,76 @@ function Cheapest({ rows, ccy, onSelect }: { rows: SectorSummary[]; ccy: string;
         })}
       </div>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------- all-in-one fund (look-through)
+function FundDetail({ f }: { f: FundAnalysis }) {
+  const lt = f.lookThrough;
+  const vc = verdictColor[lt.verdictKey];
+  const sleeveColor: Record<string, string> = { "US stocks": "#38bdf8", "Canadian stocks": "#f87171", "Developed ex-North America": "#a78bfa", "Emerging markets": "#fbbf24", Bonds: "#94a3b8", Other: "#64748b" };
+  return (
+    <>
+      <div className="card p-5 fade-up" style={{ borderColor: `${vc}40` }}>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h3 className="text-base font-bold">{f.id} <span className="text-slate-400 font-medium">· {f.name}</span></h3>
+            <div className="text-[11px] text-slate-500">{f.provider} · {f.mix}</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">{f.blurb}</div>
+          </div>
+          <span className="chip shrink-0 bg-amber-400/10 text-amber-300">look-through</span>
+        </div>
+        <div className="flex items-end gap-3 mt-4">
+          <div className="text-4xl font-black tabular-nums" style={{ color: vc }}>{lt.fundPV != null ? `$${lt.fundPV.toFixed(2)}` : "—"}</div>
+          <div className="pb-1">
+            <div className="text-xs text-slate-400">paid per $1 of fair value</div>
+            <span className="chip mt-0.5" style={{ background: `${vc}1a`, color: vc }}>{lt.verdict}</span>
+          </div>
+        </div>
+        {lt.discount != null && <div className="text-sm mt-1" style={{ color: vc }}>{lt.discount >= 0 ? `${pctS(lt.discount, 0)} discount` : `${pctS(-lt.discount, 0)} premium`} to look-through fair value</div>}
+        <div className="grid grid-cols-2 gap-2 mt-4">
+          <Stat label={`${f.id} price`} value={f.price != null ? `C$${fmt(f.price)}` : "—"} />
+          <Stat label="Fair-value equivalent" value={lt.fairPrice != null ? `C$${fmt(lt.fairPrice)}` : "—"} color={vc} />
+          <Stat label="Look-through P/E" value={fmt(lt.pe, 1)} />
+          <Stat label="Fee" value={f.expenseRatio != null ? `${f.expenseRatio.toFixed(2)}%` : "—"} />
+          {f.bondWeight > 0.02 && <Stat label="Stock sleeve" value={lt.equityPV != null ? `$${lt.equityPV.toFixed(2)} per $1` : "—"} />}
+          {f.bondWeight > 0.02 && <Stat label="Bond sleeve yield" value={f.bonds.yield != null ? pctS(f.bonds.yield, 1) : "—"} />}
+        </div>
+        <div className="mt-4">
+          <div className="text-[11px] text-slate-400 font-semibold mb-1.5">Why</div>
+          <ul className="space-y-1.5">{f.reasons.map((r, i) => <li key={i} className="flex gap-2 text-xs text-slate-300 leading-relaxed"><span className="text-sky-400 shrink-0">•</span><span>{r}</span></li>)}</ul>
+        </div>
+      </div>
+      <div className="card p-4">
+        <h3 className="text-sm font-semibold mb-1">🧩 What's inside</h3>
+        <div className="text-[11px] text-slate-500 mb-2">Live holdings (as of {f.holdingsAsOf}), each mapped to a market FinAgent values.</div>
+        <div className="flex h-3 rounded overflow-hidden mb-3">
+          {f.components.map((c) => <div key={c.symbol} title={`${c.symbol} ${pctS(c.weight, 1)}`} style={{ width: `${c.weight * 100}%`, background: sleeveColor[c.sleeve] ?? "#64748b" }} />)}
+        </div>
+        <table className="w-full text-[11px] tabular-nums">
+          <thead><tr className="text-slate-500"><th className="text-left font-medium py-1">Fund</th><th className="text-right font-medium">Weight</th><th className="text-right font-medium">P/E</th><th className="text-right font-medium">Pay per $1</th></tr></thead>
+          <tbody>
+            {f.components.map((c) => (
+              <tr key={c.symbol} className="border-t border-white/5 align-top">
+                <td className="py-1">
+                  <div className="font-semibold flex items-center gap-1.5"><span className="w-2 h-2 rounded-full inline-block" style={{ background: sleeveColor[c.sleeve] ?? "#64748b" }} />{c.symbol}</div>
+                  <div className="text-[10px] text-slate-500">{c.sleeve} → {c.mapsTo}</div>
+                </td>
+                <td className="text-right">{pctS(c.weight, 1)}</td>
+                <td className="text-right">{fmt(c.pe, 1)}</td>
+                <td className="text-right" style={{ color: c.pv != null ? verdictColor[c.verdictKey] : "#9aa7b8" }}>{c.pv != null ? `$${c.pv.toFixed(2)}` : c.yield != null ? `yield ${pctS(c.yield, 1)}` : "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="card p-4 space-y-2">
+        {f.flags.map((x, i) => (
+          <div key={i} className={`text-xs leading-relaxed flex gap-2 ${x.level === "warn" ? "text-amber-300" : "text-slate-400"}`}><span>{x.level === "warn" ? "⚠" : "ℹ"}</span><span>{x.text}</span></div>
+        ))}
+      </div>
+      <p className="text-[10px] text-slate-600 leading-relaxed px-1">{f.disclaimer}</p>
+    </>
   );
 }
 
